@@ -1,0 +1,208 @@
+// SPDX-FileCopyrightText: © 2026 Nfrastack <code@nfrastack.com>
+//
+// SPDX-License-Identifier: LicenseRef-NSLv1
+
+// This file is part of the Supported (Supporter) edition of db-backup and is
+// licensed under the Nfrastack Supporter License v1 (NSLv1).
+// It is excluded from the Community build. !community.
+
+//go:build !community
+
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
+)
+
+type Filter struct {
+	JobName string
+	Status  string
+	Since   time.Time
+	Limit   int
+}
+
+type Event struct {
+	ID          int64
+	RunID       string
+	Sequence    int
+	Type        string
+	Actor       string
+	OccurredAt  time.Time
+	PayloadJSON string
+}
+
+type Store struct {
+	db      *sql.DB
+	dialect journal.Dialect
+}
+
+func Open(stateDir string) (*Store, error) {
+	return OpenConfig(journal.Config{Type: "sqlite", StateDir: stateDir, ReadOnly: true})
+}
+
+func OpenConfig(cfg journal.Config) (*Store, error) {
+	db, dialect, err := journal.OpenDB(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := dialect.Initialize(context.Background(), db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db, dialect: dialect}, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return s.db.QueryContext(ctx, s.dialect.Rebind(query), args...)
+}
+
+func (s *Store) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
+	return s.db.QueryRowContext(ctx, s.dialect.Rebind(query), args...)
+}
+
+func (s *Store) Run(ctx context.Context, runID string) (journal.Run, error) {
+	row := s.queryRow(ctx, `SELECT
+		id, job_name, job_revision, trigger_name, engine, status, attempt,
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		FROM runs WHERE id = ?`, runID)
+	return scanRun(row)
+}
+
+func (s *Store) ListRuns(ctx context.Context, filter Filter) ([]journal.Run, error) {
+	var where []string
+	var args []any
+	if filter.JobName != "" {
+		where = append(where, "job_name = ?")
+		args = append(args, filter.JobName)
+	}
+	if filter.Status != "" {
+		where = append(where, "status = ?")
+		args = append(args, filter.Status)
+	}
+	if !filter.Since.IsZero() {
+		where = append(where, "queued_at_ns >= ?")
+		args = append(args, filter.Since.UTC().UnixNano())
+	}
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	query := `SELECT
+		id, job_name, job_revision, trigger_name, engine, status, attempt,
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		FROM runs`
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY queued_at_ns DESC, id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list runs: %w", err)
+	}
+	defer rows.Close()
+	var runs []journal.Run
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
+}
+
+func (s *Store) Events(ctx context.Context, runID string) ([]Event, error) {
+	rows, err := s.query(ctx, `SELECT id, run_id, sequence, type, actor, occurred_at_ns, payload_json
+		FROM run_events WHERE run_id = ? ORDER BY sequence`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("list run events: %w", err)
+	}
+	defer rows.Close()
+	var events []Event
+	for rows.Next() {
+		var event Event
+		var occurredAt int64
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.PayloadJSON); err != nil {
+			return nil, fmt.Errorf("scan run event: %w", err)
+		}
+		event.OccurredAt = time.Unix(0, occurredAt).UTC()
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+func init() {
+	journal.SetHistoryProvider(queryHistory)
+}
+
+func queryHistory(ctx context.Context, cfg journal.Config, filter journal.HistoryFilter) ([]journal.Run, error) {
+	advanced := filter.Status != "" || !filter.Since.IsZero()
+	if advanced {
+		if _, err := license.RequireValidLicense(); err != nil {
+			return nil, fmt.Errorf("filtered history requires a Supporter license: %w", err)
+		}
+	}
+	if !license.Community() {
+		if strings.EqualFold(cfg.Type, "sqlite") {
+			if _, err := os.Stat(filepath.Join(cfg.StateDir, "dbb.db")); os.IsNotExist(err) {
+				return []journal.Run{}, nil
+			}
+		}
+		store, err := OpenConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		defer store.Close()
+		return store.ListRuns(ctx, Filter{
+			JobName: filter.JobName,
+			Status:  filter.Status,
+			Since:   filter.Since,
+			Limit:   filter.Limit,
+		})
+	}
+	return journal.CommunityHistory(ctx, cfg, filter)
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanRun(row scanner) (journal.Run, error) {
+	var run journal.Run
+	var queuedAt int64
+	var startedAt, finishedAt sql.NullInt64
+	if err := row.Scan(
+		&run.ID, &run.JobName, &run.JobRevision, &run.Trigger, &run.Engine, &run.Status, &run.Attempt,
+		&queuedAt, &startedAt, &finishedAt, &run.ErrorCategory, &run.ErrorMessage, &run.MetricsJSON,
+		&run.ToolVersion, &run.ToolCommit, &run.ToolBuildDate, &run.ToolEdition,
+		&run.ExecutionMode, &run.Environment, &run.Hostname,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return journal.Run{}, err
+		}
+		return journal.Run{}, fmt.Errorf("scan run: %w", err)
+	}
+	run.QueuedAt = time.Unix(0, queuedAt).UTC()
+	if startedAt.Valid {
+		run.StartedAt = time.Unix(0, startedAt.Int64).UTC()
+	}
+	if finishedAt.Valid {
+		run.FinishedAt = time.Unix(0, finishedAt.Int64).UTC()
+	}
+	return run, nil
+}

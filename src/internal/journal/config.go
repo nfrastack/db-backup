@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: © 2026 Nfrastack <code@nfrastack.com>
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+)
+
+type Config struct {
+	Type     string
+	StateDir string
+	DSN      string
+	ReadOnly bool
+}
+
+type Dialect interface {
+	Name() string
+	Rebind(string) string
+	Initialize(context.Context, *sql.DB) error
+}
+
+func Open(stateDir string) (*Store, error) {
+	return OpenConfig(Config{Type: "sqlite", StateDir: stateDir})
+}
+
+func OpenConfig(cfg Config) (*Store, error) {
+	db, dialect, err := OpenDB(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := dialect.Initialize(context.Background(), db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db, dialect: dialect}, nil
+}
+
+func OpenDB(cfg Config) (*sql.DB, Dialect, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
+	case "", "sqlite":
+		return openSQLite(cfg)
+	case "postgres", "postgresql":
+		return nil, nil, fmt.Errorf("postgresql journal storage is not implemented yet")
+	default:
+		return nil, nil, fmt.Errorf("unsupported journal type %q", cfg.Type)
+	}
+}
+
+func rebind(dialect Dialect, query string) string {
+	if dialect == nil || dialect.Name() == "sqlite" {
+		return query
+	}
+	var out strings.Builder
+	index := 0
+	for _, char := range query {
+		if char == '?' {
+			index++
+			fmt.Fprintf(&out, "$%d", index)
+			continue
+		}
+		out.WriteRune(char)
+	}
+	return out.String()
+}

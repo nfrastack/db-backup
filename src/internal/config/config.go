@@ -28,6 +28,7 @@ type Config struct {
 	License         *LicenseConfig         `yaml:"license,omitempty"`
 	Profiles        *ProfilesConfig        `yaml:"profiles,omitempty"`
 	State           *StateConfig           `yaml:"state,omitempty"`
+	Journal         *JournalConfig         `yaml:"journal,omitempty"`
 	Stats           *StatsConfig           `yaml:"stats,omitempty"`
 	CheckNewVersion *CheckNewVersionConfig `yaml:"check_new_version,omitempty"`
 	TempDir         string                 `yaml:"temp_dir,omitempty"`
@@ -232,8 +233,14 @@ const (
 	MethodFull   = "full"
 )
 
+type JournalConfig struct {
+	Type string `yaml:"type"`
+	DSN  string `yaml:"dsn,omitempty"`
+}
+
 type StartupConfig struct {
 	State           *StateConfig           `yaml:"state,omitempty"`
+	Journal         *JournalConfig         `yaml:"journal,omitempty"`
 	Stats           *StatsConfig           `yaml:"stats,omitempty"`
 	CheckNewVersion *CheckNewVersionConfig `yaml:"check_new_version,omitempty"`
 	TempDir         string                 `yaml:"temp_dir,omitempty"`
@@ -389,7 +396,7 @@ func LoadStartupConfig(paths ...string) (*StartupConfig, error) {
 	if err := cfg.CheckNewVersion.Validate(); err != nil {
 		return nil, err
 	}
-	return &StartupConfig{State: cfg.State, Stats: cfg.Stats, CheckNewVersion: cfg.CheckNewVersion, TempDir: cfg.TempDir}, nil
+	return &StartupConfig{State: cfg.State, Journal: cfg.Journal, Stats: cfg.Stats, CheckNewVersion: cfg.CheckNewVersion, TempDir: cfg.TempDir}, nil
 }
 
 func LoadStorageProfile(paths []string, name string) (*StorageConfig, error) {

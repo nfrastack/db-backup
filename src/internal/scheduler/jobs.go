@@ -13,6 +13,7 @@ import (
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/database"
+	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/log"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
 )
@@ -240,6 +241,7 @@ func (s *Scheduler) runJob(ctx context.Context, job config.JobConfig, idx int) {
 		dbInfo := fmt.Sprintf("%s://%s/%s", job.Type, job.Host, dbName)
 
 		if job.Schedule != nil && !job.Schedule.DayAllowed(time.Now()) {
+			s.skipJournalRun(ctx, job, "scheduled", "not scheduled for today")
 			jlog(log.LevelDebug, "scheduler", job, "job skipped", "status", "skipped", "reason", "not scheduled for today", "schedule", scheduleDesc)
 			if !job.Schedule.IsRecurring() {
 				return
@@ -248,6 +250,7 @@ func (s *Scheduler) runJob(ctx context.Context, job config.JobConfig, idx int) {
 			continue
 		}
 		if job.Schedule != nil && job.Schedule.Blocked(time.Now()) {
+			s.skipJournalRun(ctx, job, "scheduled", "blackout window")
 			blackoutSkips++
 			if blackoutSkips >= 3 {
 				jlog(log.LevelWarn, "scheduler", job, "job blocked by blackout",
@@ -264,7 +267,7 @@ func (s *Scheduler) runJob(ctx context.Context, job config.JobConfig, idx int) {
 		blackoutSkips = 0
 
 		prevExecStart = time.Now()
-		s.runOnceJob(ctx, job, dbInfo)
+		s.runOnceJobWithTrigger(ctx, job, dbInfo, "scheduled")
 
 		if !job.Schedule.IsRecurring() {
 			return
@@ -273,9 +276,27 @@ func (s *Scheduler) runJob(ctx context.Context, job config.JobConfig, idx int) {
 }
 
 func (s *Scheduler) runOnceJob(ctx context.Context, job config.JobConfig, target string) bool {
+	return s.runOnceJobWithTrigger(ctx, job, target, "scheduled")
+}
+
+func (s *Scheduler) runOnceJobWithTrigger(ctx context.Context, job config.JobConfig, target, trigger string) (failed bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	journalStore, journalRunID := s.beginJournalRun(ctx, job, trigger)
+	defer func() {
+		status := journal.StatusSucceeded
+		category := ""
+		if failed {
+			status = journal.StatusFailed
+			category = jobOperation(job)
+		}
+		if ctx.Err() != nil {
+			status = journal.StatusCancelled
+			category = "scheduler"
+		}
+		s.finishJournalRun(journalStore, journalRunID, status, category)
+	}()
 	if s.slots != nil {
 		tq := time.Now()
 		select {
@@ -298,6 +319,7 @@ func (s *Scheduler) runOnceJob(ctx context.Context, job config.JobConfig, target
 		}
 		defer func() { <-s.slots }()
 	}
+	s.markJournalRunning(ctx, journalStore, journalRunID)
 	jobStart := time.Now()
 
 	if job.Backup == nil && job.MaintenanceCfg != nil {
