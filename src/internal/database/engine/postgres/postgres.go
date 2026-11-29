@@ -171,6 +171,19 @@ func (d *Dumper) copyData(w io.Writer, dbName, schema, table string) error {
 	for i, f := range fields {
 		colNames[i] = string(f.Name)
 	}
+	if len(colNames) == 0 {
+		rows.Close()
+		var count int64
+		if err := d.conn.QueryRow(d.ctxOrBg(),
+			"SELECT count(*) FROM ONLY "+quotePGIdent(schema)+"."+quotePGIdent(table)).Scan(&count); err != nil {
+			return fmt.Errorf("count %s.%s: %w", schema, table, err)
+		}
+		if count == 0 {
+			log.Debug("postgres", "empty zero-column table skipped", "database", dbName, "table", schema+"."+table)
+			return nil
+		}
+		return fmt.Errorf("table %s.%s has %d rows but no columns", schema, table, count)
+	}
 
 	rawOK := make([]bool, len(fields))
 	for i, f := range fields {
