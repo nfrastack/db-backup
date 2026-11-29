@@ -171,9 +171,16 @@ func (s *Store) ListArtifacts(ctx context.Context, filter ArtifactFilter) ([]jou
 	return artifacts, rows.Err()
 }
 
-func (s *Store) Events(ctx context.Context, runID string) ([]Event, error) {
+func (s *Store) Events(ctx context.Context, runID string, limits ...int) ([]Event, error) {
+	limit := 0
+	if len(limits) > 0 {
+		limit = limits[0]
+	}
+	if limit <= 0 {
+		limit = 1000
+	}
 	rows, err := s.query(ctx, `SELECT id, run_id, sequence, type, actor, occurred_at_ns, payload_json
-		FROM run_events WHERE run_id = ? ORDER BY sequence`, runID)
+		FROM run_events WHERE run_id = ? ORDER BY sequence LIMIT ?`, runID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list run events: %w", err)
 	}
@@ -194,6 +201,7 @@ func (s *Store) Events(ctx context.Context, runID string) ([]Event, error) {
 func init() {
 	journal.SetHistoryProvider(queryHistory)
 	journal.SetArtifactHistoryProvider(queryArtifacts)
+	journal.SetEventProvider(queryEvents)
 }
 
 func queryHistory(ctx context.Context, cfg journal.Config, filter journal.HistoryFilter) ([]journal.Run, error) {
@@ -222,6 +230,21 @@ func queryHistory(ctx context.Context, cfg journal.Config, filter journal.Histor
 		})
 	}
 	return journal.CommunityHistory(ctx, cfg, filter)
+}
+
+func queryEvents(ctx context.Context, cfg journal.Config, runID string, limit int) ([]journal.Event, error) {
+	if _, err := license.RequireValidLicense(); err != nil {
+		return nil, fmt.Errorf("full event export requires a Supporter license: %w", err)
+	}
+	store, err := OpenConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	if _, err := store.Run(ctx, runID); err != nil {
+		return nil, err
+	}
+	return store.Events(ctx, runID, limit)
 }
 
 func queryArtifacts(ctx context.Context, cfg journal.Config, filter journal.ArtifactFilter) ([]journal.Artifact, error) {
