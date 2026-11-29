@@ -12,12 +12,16 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/database"
 	"github.com/nfrastack/db-backup/internal/database/objects"
+	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
+	versionPkg "github.com/nfrastack/db-backup/internal/version"
 )
 
 type objectFlag objects.Objects
@@ -66,6 +70,63 @@ func (f *optionFlag) Set(s string) error {
 	}
 	(*f)[k] = v
 	return nil
+}
+
+func runManualDump(ctx context.Context, job config.JobConfig) error {
+	if job.RunID == "" {
+		job.RunID = runner.RandomID(4)
+	}
+	if job.Name == "" {
+		job.Name = "manual-" + job.Type
+	}
+	store, err := journal.OpenConfig(globalJournalConfig)
+	if err != nil {
+		log.Warn("backup", "execution journal open failed", "error", err.Error())
+		return runner.Run(ctx, job, "manual")
+	}
+	defer store.Close()
+	revisionJob := job
+	revisionJob.RunID = ""
+	revisionJob.Pass = ""
+	hostname, _ := os.Hostname()
+	environment := "bare_metal"
+	if globalContainer {
+		environment = "container"
+	} else if globalSystemd {
+		environment = "systemd"
+	}
+	mode := globalExecutionMode
+	if mode == "" {
+		mode = "foreground"
+	}
+	run := journal.Run{
+		ID: job.RunID, JobName: job.Name, JobRevision: journal.Hash(revisionJob), Trigger: "manual",
+		Engine: job.Type, QueuedAt: time.Now().UTC(), ToolVersion: versionPkg.Version,
+		ToolCommit: versionPkg.Commit, ToolBuildDate: versionPkg.BuildDate, ToolEdition: license.Edition(),
+		ExecutionMode: mode, Environment: environment, Hostname: hostname,
+	}
+	if err := store.CreateRun(ctx, run); err != nil {
+		log.Warn("backup", "execution journal run create failed", "error", err.Error())
+		return runner.Run(ctx, job, "manual")
+	}
+	if err := store.MarkRunning(ctx, run.ID, time.Now().UTC()); err != nil {
+		log.Warn("backup", "execution journal run start failed", "error", err.Error())
+	}
+	runErr := runner.Run(ctx, job, "manual")
+	status := journal.StatusSucceeded
+	category := ""
+	if runErr != nil {
+		status = journal.StatusFailed
+		category = "backup"
+	}
+	if ctx.Err() != nil {
+		status = journal.StatusCancelled
+		category = "manual"
+	}
+	if err := store.FinishRun(context.Background(), run.ID, status, category, "", time.Now().UTC()); err != nil {
+		log.Warn("backup", "execution journal run finish failed", "error", err.Error())
+	}
+	return runErr
 }
 
 func cmdDump(args []string) int {
@@ -133,7 +194,7 @@ func cmdDump(args []string) int {
 				if globalProgress != nil {
 					job.Progress = globalProgress
 				}
-				if err := runner.Run(ctx, job, "manual"); err != nil {
+				if err := runManualDump(ctx, job); err != nil {
 					return 1
 				}
 				return 0
@@ -276,7 +337,7 @@ func cmdDump(args []string) int {
 			return 1
 		}
 	}
-	if err := runner.Run(ctx, job, "manual"); err != nil {
+	if err := runManualDump(ctx, job); err != nil {
 		return 1
 	}
 	return 0

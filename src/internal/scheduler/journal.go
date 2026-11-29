@@ -6,9 +6,6 @@ package scheduler
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
@@ -21,12 +18,7 @@ import (
 func journalRevision(job config.JobConfig) string {
 	job.RunID = ""
 	job.Pass = ""
-	data, err := json.Marshal(job)
-	if err != nil {
-		return job.Name
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return journal.Hash(job)
 }
 
 func (s *Scheduler) beginJournalRun(ctx context.Context, job config.JobConfig, trigger string) (*journal.Store, string) {

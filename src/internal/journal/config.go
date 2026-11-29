@@ -6,7 +6,10 @@ package journal
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -66,4 +69,13 @@ func rebind(dialect Dialect, query string) string {
 		out.WriteRune(char)
 	}
 	return out.String()
+}
+
+func Hash(value any) string {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
