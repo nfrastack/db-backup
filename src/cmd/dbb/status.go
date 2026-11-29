@@ -37,6 +37,8 @@ func cmdStatus(args []string) int {
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	jobName := fs.String("job", positional, "Filter by job name")
 	format := fs.String("format", "text", "Output format (text|json)")
+	trace := fs.Bool("trace", false, "Include trace for a run ID")
+	traceLimit := fs.Int("trace-limit", 1000, "Maximum trace events")
 	fs.Parse(filteredArgs)
 	if positional != "" && *jobName != positional {
 		fmt.Fprintln(os.Stderr, "ERROR: status: positional name and --job cannot be combined")
@@ -59,6 +61,11 @@ func cmdStatus(args []string) int {
 			fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
 			return 1
 		}
+		if *trace {
+			fmt.Fprintln(os.Stderr, "ERROR: status: --trace requires a valid run ID")
+			return 1
+		}
+		_ = traceLimit
 	}
 	active, err := store.ActiveRuns(ctx)
 	if err != nil {
@@ -129,12 +136,15 @@ type runStatusOutput struct {
 	Run       journal.Run        `json:"run"`
 	Tasks     []journal.Task     `json:"tasks"`
 	Artifacts []journal.Artifact `json:"artifacts"`
+	Events    []journal.Event    `json:"events,omitempty"`
 }
 
 func cmdStatusRun(runID string, args []string) int {
 	fs := flag.NewFlagSet("status "+runID, flag.ExitOnError)
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	format := fs.String("format", "text", "Output format (text|json)")
+	trace := fs.Bool("trace", false, "Include the structured event trace")
+	traceLimit := fs.Int("trace-limit", 1000, "Maximum trace events")
 	fs.Parse(args)
 	cfg := globalJournalConfig
 	cfg.StateDir = *stateDir
@@ -170,7 +180,22 @@ func cmdStatusRun(runID string, args []string) int {
 	if artifacts == nil {
 		artifacts = []journal.Artifact{}
 	}
-	out := runStatusOutput{Run: run, Tasks: tasks, Artifacts: artifacts}
+	var events []journal.Event
+	if *trace {
+		if *traceLimit <= 0 || *traceLimit > 10000 {
+			fmt.Fprintln(os.Stderr, "ERROR: status: --trace-limit must be between 1 and 10000")
+			return 1
+		}
+		events, err = store.Events(ctx, runID, *traceLimit)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
+			return 1
+		}
+		if events == nil {
+			events = []journal.Event{}
+		}
+	}
+	out := runStatusOutput{Run: run, Tasks: tasks, Artifacts: artifacts, Events: events}
 	if *format == "json" {
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
@@ -217,6 +242,14 @@ func cmdStatusRun(runID string, args []string) int {
 		fmt.Fprintln(os.Stdout, "\nARTIFACTS")
 		for _, artifact := range artifacts {
 			fmt.Fprintf(os.Stdout, "%s  %s  %s  %d bytes\n", artifact.StorageKey, artifact.Status, artifact.ArtifactPath, artifact.StoredSize)
+		}
+	}
+	if *trace {
+		fmt.Fprintln(os.Stdout, "\nTRACE")
+		fmt.Fprintf(os.Stdout, "%-4s %-20s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD")
+		for _, event := range events {
+			fmt.Fprintf(os.Stdout, "%-4d %-20s %-18s %-10s %s\n",
+				event.Sequence, event.OccurredAt.Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON)
 		}
 	}
 	return 0

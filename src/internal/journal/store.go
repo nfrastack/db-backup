@@ -71,6 +71,16 @@ type ToolEvent struct {
 	PayloadJSON     string
 }
 
+type Event struct {
+	ID          int64
+	RunID       string
+	Sequence    int
+	Type        string
+	Actor       string
+	OccurredAt  time.Time
+	PayloadJSON string
+}
+
 type Task struct {
 	ID            int64
 	RunID         string
@@ -488,6 +498,29 @@ func (s *Store) LatestToolVersion(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("read latest tool version: %w", err)
 	}
 	return version, nil
+}
+
+func (s *Store) Events(ctx context.Context, runID string, limit int) ([]Event, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	rows, err := s.query(ctx, `SELECT id, run_id, sequence, type, actor, occurred_at_ns, payload_json
+		FROM run_events WHERE run_id = ? ORDER BY sequence LIMIT ?`, runID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list run events: %w", err)
+	}
+	defer rows.Close()
+	var events []Event
+	for rows.Next() {
+		var event Event
+		var occurredAt int64
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.PayloadJSON); err != nil {
+			return nil, fmt.Errorf("scan run event: %w", err)
+		}
+		event.OccurredAt = time.Unix(0, occurredAt).UTC()
+		events = append(events, event)
+	}
+	return events, rows.Err()
 }
 
 func (s *Store) CreateTask(ctx context.Context, task Task) error {

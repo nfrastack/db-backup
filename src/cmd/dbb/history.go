@@ -187,13 +187,14 @@ func cmdHistory(args []string) int {
 
 func cmdExport(args []string) int {
 	fs := flag.NewFlagSet("export", flag.ExitOnError)
-	kind := fs.String("kind", "runs", "Data to export (runs|artifacts)")
+	kind := fs.String("kind", "runs", "Data to export (runs|artifacts|events)")
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	jobName := fs.String("job", "", "Filter by job name")
 	status := fs.String("status", "", "Filter by status (supporter)")
 	since := fs.String("since", "", "Show records within a duration, such as 24h or 168h (supporter)")
 	databaseName := fs.String("database", "", "Filter artifacts by database name")
 	storageKey := fs.String("storage", "", "Filter artifacts by storage destination (supporter)")
+	runID := fs.String("run", "", "Export events for a run ID")
 	limit := fs.Int("limit", 0, "Maximum rows to return")
 	format := fs.String("format", "text", "Output format (text|json|csv)")
 	output := fs.String("output", "", "Write to a file instead of stdout")
@@ -203,13 +204,23 @@ func cmdExport(args []string) int {
 		return 1
 	}
 	*kind = strings.ToLower(*kind)
-	if *kind != "runs" && *kind != "artifacts" {
+	if *kind != "runs" && *kind != "artifacts" && *kind != "events" {
 		fmt.Fprintf(os.Stderr, "ERROR: export: unsupported kind %q\n", *kind)
 		return 1
 	}
 	if *kind == "runs" && (*databaseName != "" || *storageKey != "") {
 		fmt.Fprintln(os.Stderr, "ERROR: export: --database and --storage require --kind artifacts")
 		return 1
+	}
+	if *kind == "events" {
+		if *runID == "" {
+			fmt.Fprintln(os.Stderr, "ERROR: export: --kind events requires --run")
+			return 1
+		}
+		if *jobName != "" || *status != "" || *since != "" || *databaseName != "" || *storageKey != "" {
+			fmt.Fprintln(os.Stderr, "ERROR: export: event export only supports --run and --limit")
+			return 1
+		}
 	}
 	switch strings.ToLower(*format) {
 	case "text", "human", "json", "csv":
@@ -264,6 +275,22 @@ func cmdExport(args []string) int {
 		artifacts, err = journal.QueryArtifacts(context.Background(), cfg, filter)
 		if err == nil {
 			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "artifacts", nil, artifacts)
+		}
+	case "events":
+		store, openErr := journal.OpenConfig(cfg)
+		if openErr != nil {
+			err = openErr
+			break
+		}
+		defer store.Close()
+		if _, runErr := store.Run(context.Background(), *runID); runErr != nil {
+			err = runErr
+			break
+		}
+		var events []journal.Event
+		events, err = store.Events(context.Background(), *runID, *limit)
+		if err == nil {
+			err = writeEventHistory(writer, strings.ToLower(*format), events)
 		}
 	}
 	if err != nil {
@@ -412,4 +439,48 @@ func writeArtifactHistoryCSV(writer io.Writer, artifacts []journal.Artifact) err
 	}
 	csvWriter.Flush()
 	return csvWriter.Error()
+}
+
+func writeEventHistory(writer io.Writer, format string, events []journal.Event) error {
+	switch format {
+	case "text", "human":
+		if len(events) == 0 {
+			_, err := fmt.Fprintln(writer, "No events found")
+			return err
+		}
+		if _, err := fmt.Fprintf(writer, "%-4s %-20s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD"); err != nil {
+			return err
+		}
+		for _, event := range events {
+			if _, err := fmt.Fprintf(writer, "%-4d %-20s %-18s %-10s %s\n",
+				event.Sequence, event.OccurredAt.Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "json":
+		data, err := json.MarshalIndent(events, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(writer, string(data))
+		return err
+	case "csv":
+		csvWriter := csv.NewWriter(writer)
+		if err := csvWriter.Write([]string{"sequence", "occurred_at", "type", "actor", "payload_json"}); err != nil {
+			return err
+		}
+		for _, event := range events {
+			if err := csvWriter.Write([]string{
+				fmt.Sprint(event.Sequence), event.OccurredAt.Format(time.RFC3339Nano),
+				event.Type, event.Actor, event.PayloadJSON,
+			}); err != nil {
+				return err
+			}
+		}
+		csvWriter.Flush()
+		return csvWriter.Error()
+	default:
+		return fmt.Errorf("unsupported format %q", format)
+	}
 }
