@@ -70,6 +70,37 @@ type ToolEvent struct {
 	PayloadJSON     string
 }
 
+type Artifact struct {
+	ID                   int64
+	RunID                string
+	StorageKey           string
+	ArtifactPath         string
+	SidecarPath          string
+	SidecarSchemaVersion int
+	SidecarHash          string
+	SidecarJSON          string
+	DatabaseName         string
+	SourceHost           string
+	Strategy             string
+	BaseArtifact         string
+	ChainDepth           int
+	RawSize              int64
+	StoredSize           int64
+	Compression          string
+	EncryptionType       string
+	ChecksumsJSON        string
+	ChecksumAlgorithm    string
+	CompressedChecksum   string
+	UncompressedChecksum string
+	ServerEngine         string
+	ServerVersion        string
+	ServerArch           string
+	DurationMS           int64
+	ToolVersion          string
+	ToolEdition          string
+	CreatedAt            time.Time
+}
+
 type Store struct {
 	db      *sql.DB
 	dialect Dialect
@@ -434,6 +465,99 @@ func (s *Store) LatestToolVersion(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("read latest tool version: %w", err)
 	}
 	return version, nil
+}
+
+func (s *Store) RecordArtifact(ctx context.Context, artifact Artifact) error {
+	if artifact.RunID == "" {
+		return errors.New("artifact run id is required")
+	}
+	if artifact.ArtifactPath == "" {
+		return errors.New("artifact path is required")
+	}
+	if artifact.SidecarJSON == "" {
+		return errors.New("artifact sidecar data is required")
+	}
+	if artifact.ChecksumsJSON == "" {
+		artifact.ChecksumsJSON = "{}"
+	}
+	now := time.Now().UTC()
+	_, err := s.exec(ctx, `INSERT INTO run_artifacts
+		(run_id, storage_key, artifact_path, sidecar_path, sidecar_schema_version, sidecar_hash, sidecar_json,
+		 database_name, source_host, strategy, base_artifact, chain_depth, raw_size, stored_size,
+		 compression, encryption_type, checksums_json, checksum_algorithm, compressed_checksum,
+		 uncompressed_checksum, server_engine, server_version, server_arch, duration_ms,
+		 tool_version, tool_edition, created_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (run_id, storage_key, artifact_path) DO UPDATE SET
+		 sidecar_path = excluded.sidecar_path,
+		 sidecar_schema_version = excluded.sidecar_schema_version,
+		 sidecar_hash = excluded.sidecar_hash,
+		 sidecar_json = excluded.sidecar_json,
+		 database_name = excluded.database_name,
+		 source_host = excluded.source_host,
+		 strategy = excluded.strategy,
+		 base_artifact = excluded.base_artifact,
+		 chain_depth = excluded.chain_depth,
+		 raw_size = excluded.raw_size,
+		 stored_size = excluded.stored_size,
+		 compression = excluded.compression,
+		 encryption_type = excluded.encryption_type,
+		 checksums_json = excluded.checksums_json,
+		 checksum_algorithm = excluded.checksum_algorithm,
+		 compressed_checksum = excluded.compressed_checksum,
+		 uncompressed_checksum = excluded.uncompressed_checksum,
+		 server_engine = excluded.server_engine,
+		 server_version = excluded.server_version,
+		 server_arch = excluded.server_arch,
+		 duration_ms = excluded.duration_ms,
+		 tool_version = excluded.tool_version,
+		 tool_edition = excluded.tool_edition`,
+		artifact.RunID, artifact.StorageKey, artifact.ArtifactPath, artifact.SidecarPath,
+		artifact.SidecarSchemaVersion, artifact.SidecarHash, artifact.SidecarJSON,
+		artifact.DatabaseName, artifact.SourceHost, artifact.Strategy, artifact.BaseArtifact,
+		artifact.ChainDepth, artifact.RawSize, artifact.StoredSize, artifact.Compression,
+		artifact.EncryptionType, artifact.ChecksumsJSON, artifact.ChecksumAlgorithm,
+		artifact.CompressedChecksum, artifact.UncompressedChecksum, artifact.ServerEngine,
+		artifact.ServerVersion, artifact.ServerArch, artifact.DurationMS, artifact.ToolVersion,
+		artifact.ToolEdition, now.UnixNano())
+	if err != nil {
+		return fmt.Errorf("record run artifact: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ArtifactsForRun(ctx context.Context, runID string) ([]Artifact, error) {
+	rows, err := s.query(ctx, `SELECT
+		id, run_id, storage_key, artifact_path, sidecar_path, sidecar_schema_version, sidecar_hash, sidecar_json,
+		database_name, source_host, strategy, base_artifact, chain_depth, raw_size, stored_size,
+		compression, encryption_type, checksums_json, checksum_algorithm, compressed_checksum,
+		uncompressed_checksum, server_engine, server_version, server_arch, duration_ms,
+		tool_version, tool_edition, created_at_ns
+		FROM run_artifacts WHERE run_id = ? ORDER BY created_at_ns DESC, id DESC`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("list run artifacts: %w", err)
+	}
+	defer rows.Close()
+	var artifacts []Artifact
+	for rows.Next() {
+		var artifact Artifact
+		var createdAt int64
+		if err := rows.Scan(
+			&artifact.ID, &artifact.RunID, &artifact.StorageKey, &artifact.ArtifactPath,
+			&artifact.SidecarPath, &artifact.SidecarSchemaVersion, &artifact.SidecarHash, &artifact.SidecarJSON,
+			&artifact.DatabaseName, &artifact.SourceHost, &artifact.Strategy, &artifact.BaseArtifact,
+			&artifact.ChainDepth, &artifact.RawSize, &artifact.StoredSize, &artifact.Compression,
+			&artifact.EncryptionType, &artifact.ChecksumsJSON, &artifact.ChecksumAlgorithm,
+			&artifact.CompressedChecksum, &artifact.UncompressedChecksum, &artifact.ServerEngine,
+			&artifact.ServerVersion, &artifact.ServerArch, &artifact.DurationMS,
+			&artifact.ToolVersion, &artifact.ToolEdition, &createdAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan run artifact: %w", err)
+		}
+		artifact.CreatedAt = time.Unix(0, createdAt).UTC()
+		artifacts = append(artifacts, artifact)
+	}
+	return artifacts, rows.Err()
 }
 
 type scanner interface {

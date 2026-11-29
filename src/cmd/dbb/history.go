@@ -6,16 +6,74 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/log"
+	"github.com/nfrastack/db-backup/internal/scheduler/runner"
 )
 
 type historyFilter = journal.HistoryFilter
+
+func recordJournalArtifact(event runner.ArtifactEvent) {
+	if event.Sidecar == nil || len(event.SidecarData) == 0 {
+		return
+	}
+	store, err := journal.OpenConfig(globalJournalConfig)
+	if err != nil {
+		log.Warn("backup", "execution journal artifact open failed", "error", err.Error())
+		return
+	}
+	defer store.Close()
+	checksums, err := json.Marshal(event.Sidecar.Checksums)
+	if err != nil {
+		return
+	}
+	algorithm, compressed, uncompressed := "", "", ""
+	for key, digest := range event.Sidecar.Checksums {
+		switch {
+		case strings.HasPrefix(key, "compressed_"):
+			algorithm = strings.TrimPrefix(key, "compressed_")
+			compressed = digest
+		case strings.HasPrefix(key, "uncompressed_"):
+			uncompressed = digest
+		}
+	}
+	sum := sha256.Sum256(event.SidecarData)
+	artifact := journal.Artifact{
+		RunID: event.RunID, StorageKey: event.StorageKey, ArtifactPath: event.ArtifactPath,
+		SidecarPath: event.ArtifactPath + ".json", SidecarSchemaVersion: event.Sidecar.SchemaVersion,
+		SidecarHash: hex.EncodeToString(sum[:]), SidecarJSON: string(event.SidecarData),
+		DatabaseName: event.Sidecar.DB, SourceHost: event.Sidecar.Host, Strategy: event.Sidecar.Strategy,
+		BaseArtifact: event.Sidecar.Base, ChainDepth: event.Sidecar.ChainDepth,
+		RawSize: event.Sidecar.RawSize, StoredSize: event.Sidecar.Size, Compression: event.Sidecar.Compress,
+		ChecksumsJSON: string(checksums), ChecksumAlgorithm: algorithm,
+		CompressedChecksum: compressed, UncompressedChecksum: uncompressed,
+		DurationMS: event.Sidecar.DurationMs,
+	}
+	if event.Sidecar.Encryption != nil {
+		artifact.EncryptionType = event.Sidecar.Encryption.Type
+	}
+	if event.Sidecar.Server != nil {
+		artifact.ServerEngine = event.Sidecar.Server.Engine
+		artifact.ServerVersion = event.Sidecar.Server.Version
+		artifact.ServerArch = event.Sidecar.Server.Arch
+	}
+	if event.Sidecar.Tool != nil {
+		artifact.ToolVersion = event.Sidecar.Tool.Version
+		artifact.ToolEdition = event.Sidecar.Tool.Edition
+	}
+	if err := store.RecordArtifact(context.Background(), artifact); err != nil {
+		log.Warn("backup", "execution journal artifact record failed", "error", err.Error())
+	}
+}
 
 func cmdHistory(args []string) int {
 	fs := flag.NewFlagSet("history", flag.ExitOnError)
