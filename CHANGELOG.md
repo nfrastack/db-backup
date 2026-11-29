@@ -1,8 +1,16 @@
 ## 5.2.0dev
 
+   ### Changed
+     - logging changes
+       - move task logging options under log.events and log.progress globally, in defaults, and per job
+       - keep log_events, log_progress, log.task_events, and log.task_progress as deprecated aliases until 5.4
+
    ### Added
     - add execution journal
     - add advanced history lookup (supporter)
+    - add structured run tasks and toggleable task event/progress logging
+    - add journal status, history, and export commands
+    - mirror sidecar metadata, hashes, and checksums into the journal
 
 ## 5.1.0 2026-11-27 <code at nfrastack dot com>
 

@@ -76,6 +76,10 @@ type LogConfig struct {
 	UTC          *bool  `yaml:"utc,omitempty"`
 	LevelStyle   string `yaml:"level_style,omitempty"`
 	TimeQuoted   *bool  `yaml:"time_quoted,omitempty"`
+	Events       *bool  `yaml:"events,omitempty"`
+	Progress     *bool  `yaml:"progress,omitempty"`
+	TaskEvents   *bool  `yaml:"task_events,omitempty"`
+	TaskProgress *bool  `yaml:"task_progress,omitempty"`
 }
 
 type ConnConfig struct {
@@ -172,6 +176,11 @@ type NoticeShow struct {
 	LastCheck int    `json:"k,omitempty"`
 }
 
+type JobLogConfig struct {
+	Events   *bool `yaml:"events,omitempty"`
+	Progress *bool `yaml:"progress,omitempty"`
+}
+
 type DefaultsConfig struct {
 	Backup       *BackupConfig       `yaml:"backup"`
 	Compression  *CompressionConfig  `yaml:"compression"`
@@ -183,6 +192,9 @@ type DefaultsConfig struct {
 	Hooks        *HooksConfig        `yaml:"hooks"`
 	Connectivity *ConnectivityConfig `yaml:"connectivity,omitempty"`
 	Progress     *bool               `yaml:"progress,omitempty"`
+	Log          *JobLogConfig       `yaml:"log,omitempty"`
+	LogEvents    *bool               `yaml:"log_events,omitempty"`
+	LogProgress  *bool               `yaml:"log_progress,omitempty"`
 }
 
 type HooksConfig struct {
@@ -978,6 +990,46 @@ func (c *Config) resolveJob(job *JobConfig) {
 	if job.Progress == nil && c != nil && c.Defaults != nil && c.Defaults.Progress != nil && !job.unsetKey("progress") {
 		p := *c.Defaults.Progress
 		job.Progress = &p
+	}
+	if job.Log == nil {
+		job.Log = &JobLogConfig{}
+	}
+	var defaultLog *JobLogConfig
+	var defaultLogEvents, defaultLogProgress *bool
+	if c != nil && c.Defaults != nil {
+		defaultLog = c.Defaults.Log
+		defaultLogEvents = c.Defaults.LogEvents
+		defaultLogProgress = c.Defaults.LogProgress
+	}
+	if job.Log.Events == nil {
+		switch {
+		case job.LogEvents != nil:
+			v := *job.LogEvents
+			job.Log.Events = &v
+			fmt.Fprintln(os.Stderr, "WARN: job log_events is deprecated; use log.events (removed in 5.4)")
+		case defaultLog != nil && defaultLog.Events != nil:
+			v := *defaultLog.Events
+			job.Log.Events = &v
+		case defaultLogEvents != nil:
+			v := *defaultLogEvents
+			job.Log.Events = &v
+			fmt.Fprintln(os.Stderr, "WARN: defaults log_events is deprecated; use log.events (removed in 5.4)")
+		}
+	}
+	if job.Log.Progress == nil {
+		switch {
+		case job.LogProgress != nil:
+			v := *job.LogProgress
+			job.Log.Progress = &v
+			fmt.Fprintln(os.Stderr, "WARN: job log_progress is deprecated; use log.progress (removed in 5.4)")
+		case defaultLog != nil && defaultLog.Progress != nil:
+			v := *defaultLog.Progress
+			job.Log.Progress = &v
+		case defaultLogProgress != nil:
+			v := *defaultLogProgress
+			job.Log.Progress = &v
+			fmt.Fprintln(os.Stderr, "WARN: defaults log_progress is deprecated; use log.progress (removed in 5.4)")
+		}
 	}
 }
 
