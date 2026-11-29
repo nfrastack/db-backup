@@ -42,11 +42,14 @@ type countingWriter struct{ n int64 }
 type OutcomeSink func(o Outcome)
 
 type ArtifactEvent struct {
-	RunID        string
-	StorageKey   string
-	ArtifactPath string
-	Sidecar      *retention.Sidecar
-	SidecarData  []byte
+	RunID         string
+	StorageKey    string
+	ArtifactPath  string
+	Sidecar       *retention.Sidecar
+	SidecarData   []byte
+	Status        string
+	ErrorCategory string
+	ErrorMessage  string
 }
 
 type ArtifactSink func(ArtifactEvent)
@@ -908,6 +911,10 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 				return fail("sidecar", err)
 			}
 			sidecarWritten := false
+			artifactPath := filename
+			if storagePath != "" {
+				artifactPath = storagePath + "/" + filename
+			}
 			if multi {
 				ssummary, serr := WriteProfileSidecars(job, filename, sc, sidecarData, multiSucceeded, abortOnFailure)
 				if ssummary != "" {
@@ -917,7 +924,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 					storageResults += ssummary
 				}
 				if serr != nil {
-					return fail("upload", serr)
+					return fail("sidecar", serr)
 				}
 				sidecarWritten = true
 			} else {
@@ -925,9 +932,14 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 				err := retention.WriteSidecarBytes(st, filename, sidecarData)
 				if err != nil {
 					JLog(log.LevelWarn, job, "sidecar write failed", "status", "warn", "error", err.Error())
-				} else {
-					sidecarWritten = true
+					EmitArtifactEvent(ArtifactEvent{
+						RunID: job.RunID, StorageKey: storageBackend, ArtifactPath: artifactPath,
+						Sidecar: sc, SidecarData: sidecarData, Status: "failed",
+						ErrorCategory: "sidecar", ErrorMessage: strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "),
+					})
+					return fail("sidecar", err)
 				}
+				sidecarWritten = true
 				if timingsEnabled(job) {
 					JLog(log.LevelDebug, job, "sidecar written",
 						"status", "debug", "step", "sidecar",
@@ -935,10 +947,6 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 				}
 			}
 			if sidecarWritten && !multi {
-				artifactPath := filename
-				if storagePath != "" {
-					artifactPath = storagePath + "/" + filename
-				}
 				EmitArtifact(job.RunID, storageBackend, artifactPath, sc, sidecarData)
 			}
 		}
@@ -953,10 +961,17 @@ func SetOutcomeSink(f OutcomeSink) { recordOutcome = f }
 func SetArtifactSink(f ArtifactSink) { artifactSink = f }
 
 func EmitArtifact(runID, storageKey, artifactPath string, sc *retention.Sidecar, data []byte) {
-	if artifactSink == nil || sc == nil || len(data) == 0 {
+	EmitArtifactEvent(ArtifactEvent{RunID: runID, StorageKey: storageKey, ArtifactPath: artifactPath, Sidecar: sc, SidecarData: data, Status: "ok"})
+}
+
+func EmitArtifactEvent(event ArtifactEvent) {
+	if artifactSink == nil || event.Sidecar == nil || len(event.SidecarData) == 0 {
 		return
 	}
-	artifactSink(ArtifactEvent{RunID: runID, StorageKey: storageKey, ArtifactPath: artifactPath, Sidecar: sc, SidecarData: data})
+	if event.Status == "" {
+		event.Status = "ok"
+	}
+	artifactSink(event)
 }
 
 func (c *countingWriter) Write(p []byte) (int, error) {

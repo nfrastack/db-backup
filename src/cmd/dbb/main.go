@@ -78,6 +78,7 @@ var commands = map[string]command{
 	"scheduler": {run: cmdScheduler, desc: "Run the scheduling daemon"},
 	"status":    {run: cmdStatus, desc: "Show current and recent job status"},
 	"history":   {run: cmdHistory, desc: "Show job execution history"},
+	"journal":   {run: cmdJournal, desc: "Query and export journal data"},
 	"list":      {run: cmdList, desc: "List available backups"},
 	"verify":    {run: cmdVerify, desc: "Verify backup integrity"},
 	"prune":     {run: cmdPrune, desc: "Prune old backups"},
@@ -99,7 +100,7 @@ var commandGroups = []struct {
 	cmds  []string
 }{
 	{"Backup", []string{"dump", "restore", "verify"}},
-	{"Scheduling", []string{"scheduler", "status", "history"}},
+	{"Scheduling", []string{"scheduler", "status", "history", "journal"}},
 	{"License", []string{"license"}},
 	{"Maintenance", []string{"maintain"}},
 	{"Retention", []string{"prune", "archive", "list"}},

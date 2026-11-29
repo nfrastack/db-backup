@@ -7,10 +7,12 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -51,6 +53,7 @@ func recordJournalArtifact(event runner.ArtifactEvent) {
 		RunID: event.RunID, StorageKey: event.StorageKey, ArtifactPath: event.ArtifactPath,
 		SidecarPath: event.ArtifactPath + ".json", SidecarSchemaVersion: event.Sidecar.SchemaVersion,
 		SidecarHash: hex.EncodeToString(sum[:]), SidecarJSON: string(event.SidecarData),
+		Status: event.Status, ErrorCategory: event.ErrorCategory, ErrorMessage: event.ErrorMessage,
 		DatabaseName: event.Sidecar.DB, SourceHost: event.Sidecar.Host, Strategy: event.Sidecar.Strategy,
 		BaseArtifact: event.Sidecar.Base, ChainDepth: event.Sidecar.ChainDepth,
 		RawSize: event.Sidecar.RawSize, StoredSize: event.Sidecar.Size, Compression: event.Sidecar.Compress,
@@ -75,7 +78,39 @@ func recordJournalArtifact(event runner.ArtifactEvent) {
 	}
 }
 
+func resolveHistoryFilter(jobName, status, since string, limit int) (journal.HistoryFilter, error) {
+	if limit < 0 {
+		return journal.HistoryFilter{}, fmt.Errorf("--limit cannot be negative")
+	}
+	filter := journal.HistoryFilter{JobName: jobName, Status: status, Limit: limit}
+	if since != "" {
+		duration, err := time.ParseDuration(since)
+		if err != nil || duration <= 0 {
+			return journal.HistoryFilter{}, fmt.Errorf("--since must be a positive duration, such as 24h")
+		}
+		filter.Since = time.Now().UTC().Add(-duration)
+	}
+	return filter, nil
+}
+
+func cmdJournal(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: journal: expected subcommand export")
+		return 1
+	}
+	switch args[0] {
+	case "export":
+		return cmdExport(args[1:])
+	default:
+		fmt.Fprintf(os.Stderr, "ERROR: journal: unknown subcommand %q\n", args[0])
+		return 1
+	}
+}
+
 func cmdHistory(args []string) int {
+	if len(args) > 0 && args[0] == "export" {
+		return cmdExport(args[1:])
+	}
 	fs := flag.NewFlagSet("history", flag.ExitOnError)
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	jobName := fs.String("job", "", "Filter by job name")
@@ -88,18 +123,10 @@ func cmdHistory(args []string) int {
 		fmt.Fprintln(os.Stderr, "ERROR: history: unexpected arguments")
 		return 1
 	}
-	if *limit < 0 {
-		fmt.Fprintln(os.Stderr, "ERROR: history: --limit cannot be negative")
+	filter, err := resolveHistoryFilter(*jobName, *status, *since, *limit)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: history: %v\n", err)
 		return 1
-	}
-	filter := historyFilter{JobName: *jobName, Status: *status, Limit: *limit}
-	if *since != "" {
-		duration, err := time.ParseDuration(*since)
-		if err != nil || duration <= 0 {
-			fmt.Fprintln(os.Stderr, "ERROR: history: --since must be a positive duration, such as 24h")
-			return 1
-		}
-		filter.Since = time.Now().UTC().Add(-duration)
 	}
 	cfg := globalJournalConfig
 	cfg.StateDir = *stateDir
@@ -120,20 +147,156 @@ func cmdHistory(args []string) int {
 		fmt.Println(string(data))
 		return 0
 	}
-	if len(runs) == 0 {
-		fmt.Fprintln(os.Stdout, "No job runs found")
-		return 0
+	if err := writeRunHistoryText(os.Stdout, runs); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: history: %v\n", err)
+		return 1
 	}
-	fmt.Fprintf(os.Stdout, "%-12s %-20s %-10s %-10s %-20s %-20s %s\n",
-		"RUN ID", "JOB", "ENGINE", "STATUS", "QUEUED", "FINISHED", "ERROR")
+	return 0
+}
+
+func cmdExport(args []string) int {
+	fs := flag.NewFlagSet("export", flag.ExitOnError)
+	kind := fs.String("kind", "runs", "Data to export (runs)")
+	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
+	jobName := fs.String("job", "", "Filter by job name")
+	status := fs.String("status", "", "Filter by status (supporter)")
+	since := fs.String("since", "", "Show runs queued within a duration, such as 24h or 168h (supporter)")
+	limit := fs.Int("limit", 0, "Maximum runs to return")
+	format := fs.String("format", "text", "Output format (text|json|jsonl|csv)")
+	output := fs.String("output", "", "Write to a file instead of stdout")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: export: unexpected arguments")
+		return 1
+	}
+	if *kind != "runs" {
+		fmt.Fprintf(os.Stderr, "ERROR: export: kind %q is not supported yet\n", *kind)
+		return 1
+	}
+	switch strings.ToLower(*format) {
+	case "text", "human", "json", "jsonl", "csv":
+	default:
+		fmt.Fprintf(os.Stderr, "ERROR: export: unsupported format %q\n", *format)
+		return 1
+	}
+	filter, err := resolveHistoryFilter(*jobName, *status, *since, *limit)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", err)
+		return 1
+	}
+	cfg := globalJournalConfig
+	cfg.StateDir = *stateDir
+	runs, err := journal.QueryHistory(context.Background(), cfg, filter)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", err)
+		return 1
+	}
+	if runs == nil {
+		runs = []journal.Run{}
+	}
+	writer := io.Writer(os.Stdout)
+	if *output != "" && *output != "-" {
+		file, err := os.OpenFile(*output, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", err)
+			return 1
+		}
+		defer file.Close()
+		if err := os.Chmod(*output, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", err)
+			return 1
+		}
+		writer = file
+	}
+	switch strings.ToLower(*format) {
+	case "text", "human":
+		err = writeRunHistoryText(writer, runs)
+	case "json":
+		err = writeRunHistoryJSON(writer, runs)
+	case "jsonl":
+		err = writeRunHistoryJSONL(writer, runs)
+	case "csv":
+		err = writeRunHistoryCSV(writer, runs)
+	default:
+		fmt.Fprintf(os.Stderr, "ERROR: export: unsupported format %q\n", *format)
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func writeRunHistoryText(writer io.Writer, runs []journal.Run) error {
+	if len(runs) == 0 {
+		_, err := fmt.Fprintln(writer, "No job runs found")
+		return err
+	}
+	if _, err := fmt.Fprintf(writer, "%-12s %-20s %-10s %-10s %-20s %-20s %s\n",
+		"RUN ID", "JOB", "ENGINE", "STATUS", "QUEUED", "FINISHED", "ERROR"); err != nil {
+		return err
+	}
 	for _, run := range runs {
 		finished := "-"
 		if !run.FinishedAt.IsZero() {
 			finished = run.FinishedAt.Format(time.RFC3339)
 		}
-		fmt.Fprintf(os.Stdout, "%-12s %-20s %-10s %-10s %-20s %-20s %s\n",
+		if _, err := fmt.Fprintf(writer, "%-12s %-20s %-10s %-10s %-20s %-20s %s\n",
 			run.ID, run.JobName, run.Engine, run.Status,
-			run.QueuedAt.Format(time.RFC3339), finished, run.ErrorCategory)
+			run.QueuedAt.Format(time.RFC3339), finished, run.ErrorCategory); err != nil {
+			return err
+		}
 	}
-	return 0
+	return nil
+}
+
+func writeRunHistoryJSON(writer io.Writer, runs []journal.Run) error {
+	data, err := json.MarshalIndent(runs, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(writer, string(data))
+	return err
+}
+
+func writeRunHistoryJSONL(writer io.Writer, runs []journal.Run) error {
+	encoder := json.NewEncoder(writer)
+	encoder.SetEscapeHTML(false)
+	for _, run := range runs {
+		if err := encoder.Encode(run); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeRunHistoryCSV(writer io.Writer, runs []journal.Run) error {
+	csvWriter := csv.NewWriter(writer)
+	if err := csvWriter.Write([]string{
+		"run_id", "job_name", "job_revision", "trigger", "engine", "status", "attempt",
+		"queued_at", "started_at", "finished_at", "error_category", "error_message",
+		"tool_version", "tool_commit", "tool_edition", "execution_mode", "environment", "hostname",
+	}); err != nil {
+		return err
+	}
+	for _, run := range runs {
+		startedAt, finishedAt := "", ""
+		if !run.StartedAt.IsZero() {
+			startedAt = run.StartedAt.Format(time.RFC3339Nano)
+		}
+		if !run.FinishedAt.IsZero() {
+			finishedAt = run.FinishedAt.Format(time.RFC3339Nano)
+		}
+		if err := csvWriter.Write([]string{
+			run.ID, run.JobName, run.JobRevision, run.Trigger, run.Engine, run.Status,
+			fmt.Sprint(run.Attempt), run.QueuedAt.Format(time.RFC3339Nano), startedAt, finishedAt,
+			run.ErrorCategory, run.ErrorMessage, run.ToolVersion, run.ToolCommit, run.ToolEdition,
+			run.ExecutionMode, run.Environment, run.Hostname,
+		}); err != nil {
+			return err
+		}
+	}
+	csvWriter.Flush()
+	return csvWriter.Error()
 }

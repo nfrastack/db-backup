@@ -79,6 +79,9 @@ type Artifact struct {
 	SidecarSchemaVersion int
 	SidecarHash          string
 	SidecarJSON          string
+	Status               string
+	ErrorCategory        string
+	ErrorMessage         string
 	DatabaseName         string
 	SourceHost           string
 	Strategy             string
@@ -480,19 +483,26 @@ func (s *Store) RecordArtifact(ctx context.Context, artifact Artifact) error {
 	if artifact.ChecksumsJSON == "" {
 		artifact.ChecksumsJSON = "{}"
 	}
+	if artifact.Status == "" {
+		artifact.Status = "ok"
+	}
 	now := time.Now().UTC()
 	_, err := s.exec(ctx, `INSERT INTO run_artifacts
 		(run_id, storage_key, artifact_path, sidecar_path, sidecar_schema_version, sidecar_hash, sidecar_json,
+		 status, error_category, error_message,
 		 database_name, source_host, strategy, base_artifact, chain_depth, raw_size, stored_size,
 		 compression, encryption_type, checksums_json, checksum_algorithm, compressed_checksum,
 		 uncompressed_checksum, server_engine, server_version, server_arch, duration_ms,
 		 tool_version, tool_edition, created_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (run_id, storage_key, artifact_path) DO UPDATE SET
 		 sidecar_path = excluded.sidecar_path,
 		 sidecar_schema_version = excluded.sidecar_schema_version,
 		 sidecar_hash = excluded.sidecar_hash,
 		 sidecar_json = excluded.sidecar_json,
+		 status = excluded.status,
+		 error_category = excluded.error_category,
+		 error_message = excluded.error_message,
 		 database_name = excluded.database_name,
 		 source_host = excluded.source_host,
 		 strategy = excluded.strategy,
@@ -514,6 +524,7 @@ func (s *Store) RecordArtifact(ctx context.Context, artifact Artifact) error {
 		 tool_edition = excluded.tool_edition`,
 		artifact.RunID, artifact.StorageKey, artifact.ArtifactPath, artifact.SidecarPath,
 		artifact.SidecarSchemaVersion, artifact.SidecarHash, artifact.SidecarJSON,
+		artifact.Status, artifact.ErrorCategory, artifact.ErrorMessage,
 		artifact.DatabaseName, artifact.SourceHost, artifact.Strategy, artifact.BaseArtifact,
 		artifact.ChainDepth, artifact.RawSize, artifact.StoredSize, artifact.Compression,
 		artifact.EncryptionType, artifact.ChecksumsJSON, artifact.ChecksumAlgorithm,
@@ -529,6 +540,7 @@ func (s *Store) RecordArtifact(ctx context.Context, artifact Artifact) error {
 func (s *Store) ArtifactsForRun(ctx context.Context, runID string) ([]Artifact, error) {
 	rows, err := s.query(ctx, `SELECT
 		id, run_id, storage_key, artifact_path, sidecar_path, sidecar_schema_version, sidecar_hash, sidecar_json,
+		status, error_category, error_message,
 		database_name, source_host, strategy, base_artifact, chain_depth, raw_size, stored_size,
 		compression, encryption_type, checksums_json, checksum_algorithm, compressed_checksum,
 		uncompressed_checksum, server_engine, server_version, server_arch, duration_ms,
@@ -545,6 +557,7 @@ func (s *Store) ArtifactsForRun(ctx context.Context, runID string) ([]Artifact, 
 		if err := rows.Scan(
 			&artifact.ID, &artifact.RunID, &artifact.StorageKey, &artifact.ArtifactPath,
 			&artifact.SidecarPath, &artifact.SidecarSchemaVersion, &artifact.SidecarHash, &artifact.SidecarJSON,
+			&artifact.Status, &artifact.ErrorCategory, &artifact.ErrorMessage,
 			&artifact.DatabaseName, &artifact.SourceHost, &artifact.Strategy, &artifact.BaseArtifact,
 			&artifact.ChainDepth, &artifact.RawSize, &artifact.StoredSize, &artifact.Compression,
 			&artifact.EncryptionType, &artifact.ChecksumsJSON, &artifact.ChecksumAlgorithm,
