@@ -18,6 +18,7 @@ type HistoryFilter struct {
 }
 
 type ArtifactFilter struct {
+	RunID        string
 	JobName      string
 	DatabaseName string
 	Status       string
@@ -104,7 +105,7 @@ func CommunityArtifactHistory(ctx context.Context, cfg Config, filter ArtifactFi
 		return nil, err
 	}
 	defer store.Close()
-	artifacts, err := store.RecentArtifacts(ctx, filter.JobName, filter.DatabaseName)
+	artifacts, err := store.RecentArtifacts(ctx, filter.JobName, filter.DatabaseName, filter.RunID)
 	if err != nil {
 		return nil, err
 	}

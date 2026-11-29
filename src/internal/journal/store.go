@@ -779,7 +779,7 @@ func (s *Store) ArtifactsForRun(ctx context.Context, runID string) ([]Artifact, 
 	return artifacts, rows.Err()
 }
 
-func (s *Store) RecentArtifacts(ctx context.Context, jobName, databaseName string) ([]Artifact, error) {
+func (s *Store) RecentArtifacts(ctx context.Context, jobName, databaseName, runID string) ([]Artifact, error) {
 	query := `SELECT ` + artifactSelectColumns + `
 		FROM run_artifacts a JOIN runs r ON r.id = a.run_id`
 	var args []any
@@ -791,6 +791,10 @@ func (s *Store) RecentArtifacts(ctx context.Context, jobName, databaseName strin
 	if databaseName != "" {
 		where = append(where, "a.database_name = ?")
 		args = append(args, databaseName)
+	}
+	if runID != "" {
+		where = append(where, "a.run_id = ?")
+		args = append(args, runID)
 	}
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
