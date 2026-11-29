@@ -322,8 +322,8 @@ func cmdExport(args []string) int {
 		fmt.Fprintf(os.Stderr, "ERROR: export: unsupported kind %q\n", *kind)
 		return 1
 	}
-	if *kind == "runs" && (*databaseName != "" || *storageKey != "") {
-		fmt.Fprintln(os.Stderr, "ERROR: export: --database and --storage require --kind artifacts")
+	if *kind == "runs" && (*databaseName != "" || *storageKey != "" || *runID != "") {
+		fmt.Fprintln(os.Stderr, "ERROR: export: --database, --storage, and --run are not valid for --kind runs")
 		return 1
 	}
 	if *kind == "events" {
@@ -382,7 +382,7 @@ func cmdExport(args []string) int {
 		}
 	case "artifacts":
 		filter := journal.ArtifactFilter{
-			JobName: *jobName, DatabaseName: *databaseName, Status: *status,
+			RunID: *runID, JobName: *jobName, DatabaseName: *databaseName, Status: *status,
 			StorageKey: *storageKey, Since: sinceTime, Limit: *limit,
 		}
 		var artifacts []journal.Artifact

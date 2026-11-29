@@ -130,6 +130,10 @@ func (s *Store) ListArtifacts(ctx context.Context, filter ArtifactFilter) ([]jou
 		where = append(where, "r.job_name = ?")
 		args = append(args, filter.JobName)
 	}
+	if filter.RunID != "" {
+		where = append(where, "a.run_id = ?")
+		args = append(args, filter.RunID)
+	}
 	if filter.DatabaseName != "" {
 		where = append(where, "a.database_name = ?")
 		args = append(args, filter.DatabaseName)
