@@ -162,7 +162,7 @@ func cmdExport(args []string) int {
 	status := fs.String("status", "", "Filter by status (supporter)")
 	since := fs.String("since", "", "Show runs queued within a duration, such as 24h or 168h (supporter)")
 	limit := fs.Int("limit", 0, "Maximum runs to return")
-	format := fs.String("format", "text", "Output format (text|json|jsonl|csv)")
+	format := fs.String("format", "text", "Output format (text|json|csv)")
 	output := fs.String("output", "", "Write to a file instead of stdout")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
@@ -174,7 +174,7 @@ func cmdExport(args []string) int {
 		return 1
 	}
 	switch strings.ToLower(*format) {
-	case "text", "human", "json", "jsonl", "csv":
+	case "text", "human", "json", "csv":
 	default:
 		fmt.Fprintf(os.Stderr, "ERROR: export: unsupported format %q\n", *format)
 		return 1
@@ -213,8 +213,6 @@ func cmdExport(args []string) int {
 		err = writeRunHistoryText(writer, runs)
 	case "json":
 		err = writeRunHistoryJSON(writer, runs)
-	case "jsonl":
-		err = writeRunHistoryJSONL(writer, runs)
 	case "csv":
 		err = writeRunHistoryCSV(writer, runs)
 	default:
@@ -258,17 +256,6 @@ func writeRunHistoryJSON(writer io.Writer, runs []journal.Run) error {
 	}
 	_, err = fmt.Fprintln(writer, string(data))
 	return err
-}
-
-func writeRunHistoryJSONL(writer io.Writer, runs []journal.Run) error {
-	encoder := json.NewEncoder(writer)
-	encoder.SetEscapeHTML(false)
-	for _, run := range runs {
-		if err := encoder.Encode(run); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func writeRunHistoryCSV(writer io.Writer, runs []journal.Run) error {

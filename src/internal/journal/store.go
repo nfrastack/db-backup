@@ -70,6 +70,24 @@ type ToolEvent struct {
 	PayloadJSON     string
 }
 
+type Task struct {
+	ID            int64
+	RunID         string
+	TaskID        string
+	TaskSeq       int
+	Kind          string
+	Name          string
+	Status        string
+	Attempt       int
+	DependsOnJSON string
+	QueuedAt      time.Time
+	StartedAt     time.Time
+	FinishedAt    time.Time
+	ErrorCategory string
+	ErrorMessage  string
+	MetricsJSON   string
+}
+
 type Artifact struct {
 	ID                   int64
 	RunID                string
@@ -468,6 +486,169 @@ func (s *Store) LatestToolVersion(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("read latest tool version: %w", err)
 	}
 	return version, nil
+}
+
+func (s *Store) CreateTask(ctx context.Context, task Task) error {
+	if task.RunID == "" || task.TaskID == "" {
+		return errors.New("task run id and task id are required")
+	}
+	if task.TaskSeq < 1 {
+		return errors.New("task sequence must be positive")
+	}
+	if task.Kind == "" {
+		task.Kind = "phase"
+	}
+	if task.Name == "" {
+		task.Name = task.TaskID
+	}
+	if task.Attempt < 1 {
+		task.Attempt = 1
+	}
+	if task.DependsOnJSON == "" {
+		task.DependsOnJSON = "[]"
+	}
+	if task.MetricsJSON == "" {
+		task.MetricsJSON = "{}"
+	}
+	if task.QueuedAt.IsZero() {
+		task.QueuedAt = time.Now().UTC()
+	}
+	now := time.Now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin create task: %w", err)
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO run_tasks
+		(run_id, task_id, task_seq, kind, name, status, attempt, depends_on_json, queued_at_ns,
+		 metrics_json, created_at_ns, updated_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		task.RunID, task.TaskID, task.TaskSeq, task.Kind, task.Name, StatusQueued,
+		task.Attempt, task.DependsOnJSON, task.QueuedAt.UTC().UnixNano(), task.MetricsJSON,
+		now.UnixNano(), now.UnixNano())
+	if err != nil {
+		return fmt.Errorf("create task: %w", err)
+	}
+	payload, err := encodePayload(map[string]any{"task_id": task.TaskID, "task_seq": task.TaskSeq, "kind": task.Kind})
+	if err != nil {
+		return err
+	}
+	if err := appendEventTx(ctx, tx, s.dialect, task.RunID, "task_queued", "runner", task.QueuedAt, payload); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit create task: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) StartTask(ctx context.Context, runID, taskID string, startedAt time.Time) error {
+	if startedAt.IsZero() {
+		startedAt = time.Now().UTC()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin start task: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, rebind(s.dialect, `UPDATE run_tasks
+		SET status = ?, started_at_ns = ?, updated_at_ns = ?
+		WHERE run_id = ? AND task_id = ? AND status = ?`),
+		StatusRunning, startedAt.UTC().UnixNano(), time.Now().UTC().UnixNano(), runID, taskID, StatusQueued)
+	if err != nil {
+		return fmt.Errorf("start task: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check start task: %w", err)
+	}
+	if affected != 1 {
+		return ErrRunState
+	}
+	payload, err := encodePayload(map[string]any{"task_id": taskID})
+	if err != nil {
+		return err
+	}
+	if err := appendEventTx(ctx, tx, s.dialect, runID, "task_running", "runner", startedAt, payload); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit start task: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) FinishTask(ctx context.Context, runID, taskID, status, category, message string, finishedAt time.Time) error {
+	if !terminalStatus(status) {
+		return fmt.Errorf("invalid terminal task status %q", status)
+	}
+	if finishedAt.IsZero() {
+		finishedAt = time.Now().UTC()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin finish task: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, rebind(s.dialect, `UPDATE run_tasks
+		SET status = ?, finished_at_ns = ?, error_category = ?, error_message = ?, updated_at_ns = ?
+		WHERE run_id = ? AND task_id = ? AND status IN (?, ?)`),
+		status, finishedAt.UTC().UnixNano(), category, message, time.Now().UTC().UnixNano(),
+		runID, taskID, StatusQueued, StatusRunning)
+	if err != nil {
+		return fmt.Errorf("finish task: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check finish task: %w", err)
+	}
+	if affected != 1 {
+		return ErrRunState
+	}
+	payload, err := encodePayload(map[string]any{"task_id": taskID, "category": category, "message": message})
+	if err != nil {
+		return err
+	}
+	if err := appendEventTx(ctx, tx, s.dialect, runID, "task_"+status, "runner", finishedAt, payload); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit finish task: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) TasksForRun(ctx context.Context, runID string) ([]Task, error) {
+	rows, err := s.query(ctx, `SELECT
+		id, run_id, task_id, task_seq, kind, name, status, attempt, depends_on_json,
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json
+		FROM run_tasks WHERE run_id = ? ORDER BY task_seq, id`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("list run tasks: %w", err)
+	}
+	defer rows.Close()
+	var tasks []Task
+	for rows.Next() {
+		var task Task
+		var queuedAt int64
+		var startedAt, finishedAt sql.NullInt64
+		if err := rows.Scan(
+			&task.ID, &task.RunID, &task.TaskID, &task.TaskSeq, &task.Kind, &task.Name,
+			&task.Status, &task.Attempt, &task.DependsOnJSON, &queuedAt, &startedAt, &finishedAt,
+			&task.ErrorCategory, &task.ErrorMessage, &task.MetricsJSON,
+		); err != nil {
+			return nil, fmt.Errorf("scan run task: %w", err)
+		}
+		task.QueuedAt = time.Unix(0, queuedAt).UTC()
+		if startedAt.Valid {
+			task.StartedAt = time.Unix(0, startedAt.Int64).UTC()
+		}
+		if finishedAt.Valid {
+			task.FinishedAt = time.Unix(0, finishedAt.Int64).UTC()
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks, rows.Err()
 }
 
 func (s *Store) RecordArtifact(ctx context.Context, artifact Artifact) error {
