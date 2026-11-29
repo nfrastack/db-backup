@@ -21,7 +21,7 @@ var UploadToProfiles = func(ctx context.Context, job config.JobConfig, filename 
 	return 0, nil, "", multiStorageStub()
 }
 
-var WriteProfileSidecars = func(job config.JobConfig, filename string, sc *retention.Sidecar, succeeded []bool, abort bool) (string, error) {
+var WriteProfileSidecars = func(job config.JobConfig, filename string, sc *retention.Sidecar, sidecarData []byte, succeeded []bool, abort bool) (string, error) {
 	return "", multiStorageStub()
 }
 

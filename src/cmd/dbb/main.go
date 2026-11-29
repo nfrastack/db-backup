@@ -759,6 +759,7 @@ Commands:
 			globalExecutionMode = "foreground"
 		}
 		stats.OnVersionCheck = recordJournalVersionCheck
+		runner.SetArtifactSink(recordJournalArtifact)
 		start := time.Now()
 		manualOpDetail = manualDetail{}
 		code := c.run(filtered)
