@@ -24,6 +24,37 @@ import (
 
 type historyFilter = journal.HistoryFilter
 
+func recordJournalTask(event runner.TaskEvent) {
+	store, err := journal.OpenConfig(globalJournalConfig)
+	if err != nil {
+		log.Warn("backup", "execution journal task open failed", "error", err.Error())
+		return
+	}
+	defer store.Close()
+	ctx := context.Background()
+	switch event.Action {
+	case "create":
+		err = store.CreateTask(ctx, journal.Task{
+			RunID: event.RunID, TaskID: event.TaskID, TaskSeq: event.TaskSeq,
+			Kind: event.Kind, Name: event.Name, Attempt: event.Attempt,
+			QueuedAt: event.OccurredAt, MetricsJSON: event.MetricsJSON,
+		})
+	case "start":
+		err = store.StartTask(ctx, event.RunID, event.TaskID, event.OccurredAt)
+	case "finish":
+		err = store.FinishTask(ctx, event.RunID, event.TaskID, event.Status,
+			event.ErrorCategory, event.ErrorMessage, event.OccurredAt)
+	case "progress":
+		err = store.AppendEvent(ctx, event.RunID, "task_progress", "runner", event.OccurredAt,
+			map[string]any{"task_id": event.TaskID, "task_seq": event.TaskSeq, "message": event.Message})
+	default:
+		return
+	}
+	if err != nil {
+		log.Warn("backup", "execution journal task update failed", "task_id", event.TaskID, "error", err.Error())
+	}
+}
+
 func recordJournalArtifact(event runner.ArtifactEvent) {
 	if event.Sidecar == nil || len(event.SidecarData) == 0 {
 		return

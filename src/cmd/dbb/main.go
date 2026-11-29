@@ -761,6 +761,23 @@ Commands:
 		}
 		stats.OnVersionCheck = recordJournalVersionCheck
 		runner.SetArtifactSink(recordJournalArtifact)
+		taskEvents, taskProgress := false, false
+		if cfgLog != nil {
+			if cfgLog.Events != nil {
+				taskEvents = *cfgLog.Events
+			} else if cfgLog.TaskEvents != nil {
+				taskEvents = *cfgLog.TaskEvents
+				log.Warn("config", "log.task_events is deprecated; use log.events (removed in 5.4)")
+			}
+			if cfgLog.Progress != nil {
+				taskProgress = *cfgLog.Progress
+			} else if cfgLog.TaskProgress != nil {
+				taskProgress = *cfgLog.TaskProgress
+				log.Warn("config", "log.task_progress is deprecated; use log.progress (removed in 5.4)")
+			}
+		}
+		runner.SetTaskLogging(taskEvents, taskProgress)
+		runner.SetTaskSink(recordJournalTask)
 		start := time.Now()
 		manualOpDetail = manualDetail{}
 		code := c.run(filtered)
