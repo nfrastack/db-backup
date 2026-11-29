@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
+	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/log"
 )
 
@@ -25,13 +26,15 @@ type Runner func(job config.JobConfig) error
 type ActivitySink func(dbType, op string, n int)
 
 type Scheduler struct {
-	cfg      *config.Config
-	wg       sync.WaitGroup
-	run      Runner
-	failed   atomic.Int32
-	sess     string
-	slots    chan struct{}
-	activity ActivitySink
+	cfg        *config.Config
+	wg         sync.WaitGroup
+	run        Runner
+	failed     atomic.Int32
+	sess       string
+	slots      chan struct{}
+	activity   ActivitySink
+	store      *journal.Store
+	invocation journal.Invocation
 }
 
 const (
@@ -138,10 +141,11 @@ func (s *Scheduler) RunOnce() int {
 	for _, job := range s.cfg.Jobs {
 		job.RunID = newRunID()
 		if skip, reason := s.slotGate(job, time.Now()); skip {
+			s.skipJournalRun(context.Background(), job, "scheduler_once", reason)
 			jlog(log.LevelInfo, "scheduler", job, "job skipped", "status", "skipped", "reason", reason)
 			continue
 		}
-		if s.runOnceJob(context.Background(), job, "") {
+		if s.runOnceJobWithTrigger(context.Background(), job, "", "scheduler_once") {
 			s.failed.Add(1)
 		}
 	}
@@ -156,6 +160,10 @@ func (s *Scheduler) RunOnce() int {
 }
 
 func (s *Scheduler) SetActivitySink(f ActivitySink) { s.activity = f }
+
+func (s *Scheduler) SetJournal(store *journal.Store) { s.store = store }
+
+func (s *Scheduler) SetInvocation(invocation journal.Invocation) { s.invocation = invocation }
 
 func (s *Scheduler) concurrencyValue() int {
 	if s.cfg == nil {

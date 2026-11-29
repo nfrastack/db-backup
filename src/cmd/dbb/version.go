@@ -13,6 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
+	"github.com/nfrastack/db-backup/internal/log"
 	"github.com/nfrastack/db-backup/internal/stats"
 	versionPkg "github.com/nfrastack/db-backup/internal/version"
 )
@@ -91,7 +94,11 @@ func runVersionCheck() (*stats.VersionResponse, error) {
 		return statsMgr.CheckVersionNow(ctx, Version, statsOpts())
 	}
 	client := stats.NewClient("", stats.SharedKey())
-	return client.CheckVersion(ctx, stats.CheckPayload(stats.ToolDBBackup, Version, statsOpts()))
+	resp, err := client.CheckVersion(ctx, stats.CheckPayload(stats.ToolDBBackup, Version, statsOpts()))
+	if stats.OnVersionCheck != nil {
+		stats.OnVersionCheck(Version, resp, err)
+	}
+	return resp, err
 }
 
 func updateNotice(resp *stats.VersionResponse) string {
@@ -160,4 +167,45 @@ func versionCheckCmd(format string) int {
 			resp.Stable.Latest, resp.Stable.DateReleased, Version, resp.Channel)
 	}
 	return 0
+}
+
+func recordJournalVersionCheck(current string, resp *stats.VersionResponse, err error) {
+	store, openErr := journal.OpenConfig(globalJournalConfig)
+	if openErr != nil {
+		log.Warn("version-check", "execution journal version event failed", "error", openErr.Error())
+		return
+	}
+	defer store.Close()
+	payload := map[string]any{"status": "ok"}
+	if err != nil {
+		payload["status"] = "failed"
+		payload["error"] = stats.DescribeError(err)
+	}
+	if resp != nil {
+		payload["latest"] = resp.Latest
+		if resp.Stable != nil {
+			payload["stable"] = resp.Stable.Latest
+		}
+		payload["critical"] = resp.Critical
+	}
+	data, marshalErr := json.Marshal(payload)
+	if marshalErr != nil {
+		return
+	}
+	hostname, _ := os.Hostname()
+	environment := "bare_metal"
+	if globalContainer {
+		environment = "container"
+	} else if globalSystemd {
+		environment = "systemd"
+	}
+	event := journal.ToolEvent{
+		Type: "version_check", ToolVersion: current, ToolCommit: versionPkg.Commit,
+		ToolBuildDate: versionPkg.BuildDate, ToolEdition: license.Edition(),
+		ExecutionMode: globalExecutionMode, Environment: environment, Hostname: hostname,
+		PayloadJSON: string(data),
+	}
+	if err := store.AppendToolEvent(context.Background(), event); err != nil {
+		log.Warn("version-check", "execution journal version event failed", "error", err.Error())
+	}
 }

@@ -355,9 +355,14 @@ func (m *Manager) VersionCheckEnabled() bool {
 }
 
 // checking version on demand
-func (m *Manager) checkVersion(ctx context.Context, version string, opts Options) (*VersionResponse, error) {
+func (m *Manager) checkVersion(ctx context.Context, version string, opts Options) (resp *VersionResponse, err error) {
+	defer func() {
+		if OnVersionCheck != nil {
+			OnVersionCheck(version, resp, err)
+		}
+	}()
 	payload := CheckPayload(ToolDBBackup, version, opts)
-	resp, err := m.client.CheckVersion(ctx, payload)
+	resp, err = m.client.CheckVersion(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -587,6 +592,7 @@ func (m *Manager) nextDue(last, freq string, now time.Time) string {
 }
 
 var OnLicenseVerdict func(licenseID string, revoked bool)
+var OnVersionCheck func(current string, resp *VersionResponse, err error)
 
 // announce the version response as info when it is debug if not
 func (m *Manager) notifyVersion(current string, opts Options, resp *VersionResponse) {

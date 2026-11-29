@@ -77,14 +77,14 @@ func noticeCaps(n VersionNotice) (maxShows, everyHours, everyChecks int) {
 }
 
 func (m *Manager) noticeDue(id string, maxShows, everyHours, everyChecks, totalChecks int, now time.Time) bool {
-	ledger := m.noticeLedger()
-	if ledger == nil {
+	journal := m.noticeJournal()
+	if journal == nil {
 		return true
 	}
-	return dueNotice(ledger[id], maxShows, everyHours, everyChecks, totalChecks, now)
+	return dueNotice(journal[id], maxShows, everyHours, everyChecks, totalChecks, now)
 }
 
-func (m *Manager) noticeLedger() map[string]config.NoticeShow {
+func (m *Manager) noticeJournal() map[string]config.NoticeShow {
 	if m == nil || m.vstate == nil {
 		return nil
 	}
@@ -95,15 +95,15 @@ func (m *Manager) noticeLedger() map[string]config.NoticeShow {
 }
 
 func (m *Manager) recordNoticeShow(id string, totalChecks int, now time.Time) {
-	ledger := m.noticeLedger()
-	if ledger == nil {
+	journal := m.noticeJournal()
+	if journal == nil {
 		return
 	}
-	shown := ledger[id]
+	shown := journal[id]
 	shown.Count++
 	shown.LastShown = now.UTC().Format(time.RFC3339)
 	shown.LastCheck = totalChecks
-	ledger[id] = shown
+	journal[id] = shown
 }
 
 func (m *Manager) selectNotices(now time.Time, totalChecks int, notices []VersionNotice) []VersionNotice {
