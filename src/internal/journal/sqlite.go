@@ -130,6 +130,27 @@ func schemaStatements(postgres bool) []string {
 			payload_json TEXT NOT NULL DEFAULT '{}',
 			UNIQUE (run_id, sequence)
 		)`, identity),
+		fmt.Sprintf(`CREATE TABLE run_tasks (
+			id %s,
+			run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+			task_id TEXT NOT NULL,
+			task_seq INTEGER NOT NULL,
+			kind TEXT NOT NULL DEFAULT 'phase',
+			name TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'skipped', 'cancelled', 'timed_out', 'interrupted')),
+			attempt INTEGER NOT NULL DEFAULT 1,
+			depends_on_json TEXT NOT NULL DEFAULT '[]',
+			queued_at_ns BIGINT NOT NULL,
+			started_at_ns BIGINT,
+			finished_at_ns BIGINT,
+			error_category TEXT NOT NULL DEFAULT '',
+			error_message TEXT NOT NULL DEFAULT '',
+			metrics_json TEXT NOT NULL DEFAULT '{}',
+			created_at_ns BIGINT NOT NULL,
+			updated_at_ns BIGINT NOT NULL,
+			UNIQUE (run_id, task_id)
+		)`, identity),
+		`CREATE INDEX run_tasks_run_seq_idx ON run_tasks (run_id, task_seq)`,
 		fmt.Sprintf(`CREATE TABLE tool_events (
 			id %s,
 			type TEXT NOT NULL,
