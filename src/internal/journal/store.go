@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -91,6 +92,7 @@ type Task struct {
 type Artifact struct {
 	ID                   int64
 	RunID                string
+	JobName              string
 	StorageKey           string
 	ArtifactPath         string
 	SidecarPath          string
@@ -718,40 +720,83 @@ func (s *Store) RecordArtifact(ctx context.Context, artifact Artifact) error {
 	return nil
 }
 
+const artifactSelectColumns = `a.id, r.job_name, a.run_id, a.storage_key, a.artifact_path, a.sidecar_path,
+	a.sidecar_schema_version, a.sidecar_hash, a.sidecar_json, a.status, a.error_category, a.error_message,
+	a.database_name, a.source_host, a.strategy, a.base_artifact, a.chain_depth, a.raw_size, a.stored_size,
+	a.compression, a.encryption_type, a.checksums_json, a.checksum_algorithm, a.compressed_checksum,
+	a.uncompressed_checksum, a.server_engine, a.server_version, a.server_arch, a.duration_ms,
+	a.tool_version, a.tool_edition, a.created_at_ns`
+
 func (s *Store) ArtifactsForRun(ctx context.Context, runID string) ([]Artifact, error) {
-	rows, err := s.query(ctx, `SELECT
-		id, run_id, storage_key, artifact_path, sidecar_path, sidecar_schema_version, sidecar_hash, sidecar_json,
-		status, error_category, error_message,
-		database_name, source_host, strategy, base_artifact, chain_depth, raw_size, stored_size,
-		compression, encryption_type, checksums_json, checksum_algorithm, compressed_checksum,
-		uncompressed_checksum, server_engine, server_version, server_arch, duration_ms,
-		tool_version, tool_edition, created_at_ns
-		FROM run_artifacts WHERE run_id = ? ORDER BY created_at_ns DESC, id DESC`, runID)
+	rows, err := s.query(ctx, `SELECT `+artifactSelectColumns+`
+		FROM run_artifacts a JOIN runs r ON r.id = a.run_id
+		WHERE a.run_id = ? ORDER BY a.created_at_ns DESC, a.id DESC`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list run artifacts: %w", err)
 	}
 	defer rows.Close()
 	var artifacts []Artifact
 	for rows.Next() {
-		var artifact Artifact
-		var createdAt int64
-		if err := rows.Scan(
-			&artifact.ID, &artifact.RunID, &artifact.StorageKey, &artifact.ArtifactPath,
-			&artifact.SidecarPath, &artifact.SidecarSchemaVersion, &artifact.SidecarHash, &artifact.SidecarJSON,
-			&artifact.Status, &artifact.ErrorCategory, &artifact.ErrorMessage,
-			&artifact.DatabaseName, &artifact.SourceHost, &artifact.Strategy, &artifact.BaseArtifact,
-			&artifact.ChainDepth, &artifact.RawSize, &artifact.StoredSize, &artifact.Compression,
-			&artifact.EncryptionType, &artifact.ChecksumsJSON, &artifact.ChecksumAlgorithm,
-			&artifact.CompressedChecksum, &artifact.UncompressedChecksum, &artifact.ServerEngine,
-			&artifact.ServerVersion, &artifact.ServerArch, &artifact.DurationMS,
-			&artifact.ToolVersion, &artifact.ToolEdition, &createdAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan run artifact: %w", err)
+		artifact, err := scanArtifact(rows)
+		if err != nil {
+			return nil, err
 		}
-		artifact.CreatedAt = time.Unix(0, createdAt).UTC()
 		artifacts = append(artifacts, artifact)
 	}
 	return artifacts, rows.Err()
+}
+
+func (s *Store) RecentArtifacts(ctx context.Context, jobName, databaseName string) ([]Artifact, error) {
+	query := `SELECT ` + artifactSelectColumns + `
+		FROM run_artifacts a JOIN runs r ON r.id = a.run_id`
+	var args []any
+	var where []string
+	if jobName != "" {
+		where = append(where, "r.job_name = ?")
+		args = append(args, jobName)
+	}
+	if databaseName != "" {
+		where = append(where, "a.database_name = ?")
+		args = append(args, databaseName)
+	}
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += fmt.Sprintf(" ORDER BY a.created_at_ns DESC, a.id DESC LIMIT %d", 0xA)
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list recent artifacts: %w", err)
+	}
+	defer rows.Close()
+	var artifacts []Artifact
+	for rows.Next() {
+		artifact, err := scanArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		artifacts = append(artifacts, artifact)
+	}
+	return artifacts, rows.Err()
+}
+
+func scanArtifact(row scanner) (Artifact, error) {
+	var artifact Artifact
+	var createdAt int64
+	if err := row.Scan(
+		&artifact.ID, &artifact.JobName, &artifact.RunID, &artifact.StorageKey, &artifact.ArtifactPath,
+		&artifact.SidecarPath, &artifact.SidecarSchemaVersion, &artifact.SidecarHash, &artifact.SidecarJSON,
+		&artifact.Status, &artifact.ErrorCategory, &artifact.ErrorMessage,
+		&artifact.DatabaseName, &artifact.SourceHost, &artifact.Strategy, &artifact.BaseArtifact,
+		&artifact.ChainDepth, &artifact.RawSize, &artifact.StoredSize, &artifact.Compression,
+		&artifact.EncryptionType, &artifact.ChecksumsJSON, &artifact.ChecksumAlgorithm,
+		&artifact.CompressedChecksum, &artifact.UncompressedChecksum, &artifact.ServerEngine,
+		&artifact.ServerVersion, &artifact.ServerArch, &artifact.DurationMS,
+		&artifact.ToolVersion, &artifact.ToolEdition, &createdAt,
+	); err != nil {
+		return Artifact{}, fmt.Errorf("scan run artifact: %w", err)
+	}
+	artifact.CreatedAt = time.Unix(0, createdAt).UTC()
+	return artifact, nil
 }
 
 type scanner interface {

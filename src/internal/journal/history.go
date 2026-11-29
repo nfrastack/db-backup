@@ -17,6 +17,15 @@ type HistoryFilter struct {
 	Limit   int
 }
 
+type ArtifactFilter struct {
+	JobName      string
+	DatabaseName string
+	Status       string
+	StorageKey   string
+	Since        time.Time
+	Limit        int
+}
+
 type HistoryProvider func(context.Context, Config, HistoryFilter) ([]Run, error)
 
 var historyProvider HistoryProvider = CommunityHistory
@@ -51,4 +60,40 @@ func CommunityHistory(ctx context.Context, cfg Config, filter HistoryFilter) ([]
 		runs = runs[:filter.Limit]
 	}
 	return runs, nil
+}
+
+type ArtifactHistoryProvider func(context.Context, Config, ArtifactFilter) ([]Artifact, error)
+
+var artifactHistoryProvider ArtifactHistoryProvider = CommunityArtifactHistory
+
+func SetArtifactHistoryProvider(provider ArtifactHistoryProvider) {
+	if provider != nil {
+		artifactHistoryProvider = provider
+	}
+}
+
+func QueryArtifacts(ctx context.Context, cfg Config, filter ArtifactFilter) ([]Artifact, error) {
+	return artifactHistoryProvider(ctx, cfg, filter)
+}
+
+func CommunityArtifactHistory(ctx context.Context, cfg Config, filter ArtifactFilter) ([]Artifact, error) {
+	if filter.Status != "" || filter.StorageKey != "" || !filter.Since.IsZero() {
+		return nil, fmt.Errorf("filtered artifact history requires a Supporter license")
+	}
+	if filter.Limit > 0xA {
+		return nil, fmt.Errorf("Community artifact history is limited to %d rows", 0xA)
+	}
+	store, err := OpenConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	artifacts, err := store.RecentArtifacts(ctx, filter.JobName, filter.DatabaseName)
+	if err != nil {
+		return nil, err
+	}
+	if filter.Limit > 0 && len(artifacts) > filter.Limit {
+		artifacts = artifacts[:filter.Limit]
+	}
+	return artifacts, nil
 }

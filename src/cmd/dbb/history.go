@@ -187,12 +187,14 @@ func cmdHistory(args []string) int {
 
 func cmdExport(args []string) int {
 	fs := flag.NewFlagSet("export", flag.ExitOnError)
-	kind := fs.String("kind", "runs", "Data to export (runs)")
+	kind := fs.String("kind", "runs", "Data to export (runs|artifacts)")
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	jobName := fs.String("job", "", "Filter by job name")
 	status := fs.String("status", "", "Filter by status (supporter)")
-	since := fs.String("since", "", "Show runs queued within a duration, such as 24h or 168h (supporter)")
-	limit := fs.Int("limit", 0, "Maximum runs to return")
+	since := fs.String("since", "", "Show records within a duration, such as 24h or 168h (supporter)")
+	databaseName := fs.String("database", "", "Filter artifacts by database name")
+	storageKey := fs.String("storage", "", "Filter artifacts by storage destination (supporter)")
+	limit := fs.Int("limit", 0, "Maximum rows to return")
 	format := fs.String("format", "text", "Output format (text|json|csv)")
 	output := fs.String("output", "", "Write to a file instead of stdout")
 	fs.Parse(args)
@@ -200,8 +202,13 @@ func cmdExport(args []string) int {
 		fmt.Fprintln(os.Stderr, "ERROR: export: unexpected arguments")
 		return 1
 	}
-	if *kind != "runs" {
-		fmt.Fprintf(os.Stderr, "ERROR: export: kind %q is not supported yet\n", *kind)
+	*kind = strings.ToLower(*kind)
+	if *kind != "runs" && *kind != "artifacts" {
+		fmt.Fprintf(os.Stderr, "ERROR: export: unsupported kind %q\n", *kind)
+		return 1
+	}
+	if *kind == "runs" && (*databaseName != "" || *storageKey != "") {
+		fmt.Fprintln(os.Stderr, "ERROR: export: --database and --storage require --kind artifacts")
 		return 1
 	}
 	switch strings.ToLower(*format) {
@@ -210,21 +217,17 @@ func cmdExport(args []string) int {
 		fmt.Fprintf(os.Stderr, "ERROR: export: unsupported format %q\n", *format)
 		return 1
 	}
-	filter, err := resolveHistoryFilter(*jobName, *status, *since, *limit)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", err)
-		return 1
+	var sinceTime time.Time
+	if *since != "" {
+		duration, err := time.ParseDuration(*since)
+		if err != nil || duration <= 0 {
+			fmt.Fprintln(os.Stderr, "ERROR: export: --since must be a positive duration, such as 24h")
+			return 1
+		}
+		sinceTime = time.Now().UTC().Add(-duration)
 	}
 	cfg := globalJournalConfig
 	cfg.StateDir = *stateDir
-	runs, err := journal.QueryHistory(context.Background(), cfg, filter)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", err)
-		return 1
-	}
-	if runs == nil {
-		runs = []journal.Run{}
-	}
 	writer := io.Writer(os.Stdout)
 	if *output != "" && *output != "-" {
 		file, err := os.OpenFile(*output, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
@@ -239,22 +242,57 @@ func cmdExport(args []string) int {
 		}
 		writer = file
 	}
-	switch strings.ToLower(*format) {
-	case "text", "human":
-		err = writeRunHistoryText(writer, runs)
-	case "json":
-		err = writeRunHistoryJSON(writer, runs)
-	case "csv":
-		err = writeRunHistoryCSV(writer, runs)
-	default:
-		fmt.Fprintf(os.Stderr, "ERROR: export: unsupported format %q\n", *format)
-		return 1
+	var err error
+	switch *kind {
+	case "runs":
+		filter, filterErr := resolveHistoryFilter(*jobName, *status, *since, *limit)
+		if filterErr != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", filterErr)
+			return 1
+		}
+		var runs []journal.Run
+		runs, err = journal.QueryHistory(context.Background(), cfg, filter)
+		if err == nil {
+			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "runs", runs, nil)
+		}
+	case "artifacts":
+		filter := journal.ArtifactFilter{
+			JobName: *jobName, DatabaseName: *databaseName, Status: *status,
+			StorageKey: *storageKey, Since: sinceTime, Limit: *limit,
+		}
+		var artifacts []journal.Artifact
+		artifacts, err = journal.QueryArtifacts(context.Background(), cfg, filter)
+		if err == nil {
+			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "artifacts", nil, artifacts)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+func writeArtifactExportFormat(writer io.Writer, format, kind string, runs []journal.Run, artifacts []journal.Artifact) error {
+	if kind == "runs" {
+		switch format {
+		case "text", "human":
+			return writeRunHistoryText(writer, runs)
+		case "json":
+			return writeRunHistoryJSON(writer, runs)
+		case "csv":
+			return writeRunHistoryCSV(writer, runs)
+		}
+	}
+	switch format {
+	case "text", "human":
+		return writeArtifactHistoryText(writer, artifacts)
+	case "json":
+		return writeArtifactHistoryJSON(writer, artifacts)
+	case "csv":
+		return writeArtifactHistoryCSV(writer, artifacts)
+	}
+	return fmt.Errorf("unsupported format %q", format)
 }
 
 func writeRunHistoryText(writer io.Writer, runs []journal.Run) error {
@@ -311,6 +349,63 @@ func writeRunHistoryCSV(writer io.Writer, runs []journal.Run) error {
 			fmt.Sprint(run.Attempt), run.QueuedAt.Format(time.RFC3339Nano), startedAt, finishedAt,
 			run.ErrorCategory, run.ErrorMessage, run.ToolVersion, run.ToolCommit, run.ToolEdition,
 			run.ExecutionMode, run.Environment, run.Hostname,
+		}); err != nil {
+			return err
+		}
+	}
+	csvWriter.Flush()
+	return csvWriter.Error()
+}
+
+func writeArtifactHistoryText(writer io.Writer, artifacts []journal.Artifact) error {
+	if len(artifacts) == 0 {
+		_, err := fmt.Fprintln(writer, "No artifacts found")
+		return err
+	}
+	if _, err := fmt.Fprintf(writer, "%-12s %-20s %-20s %-12s %-10s %12s %12s %s\n",
+		"RUN ID", "JOB", "DATABASE", "STATUS", "STORAGE", "RAW BYTES", "STORED", "ARTIFACT"); err != nil {
+		return err
+	}
+	for _, artifact := range artifacts {
+		if _, err := fmt.Fprintf(writer, "%-12s %-20s %-20s %-12s %-10s %12d %12d %s\n",
+			artifact.RunID, artifact.JobName, artifact.DatabaseName, artifact.Status,
+			artifact.StorageKey, artifact.RawSize, artifact.StoredSize, artifact.ArtifactPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeArtifactHistoryJSON(writer io.Writer, artifacts []journal.Artifact) error {
+	data, err := json.MarshalIndent(artifacts, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(writer, string(data))
+	return err
+}
+
+func writeArtifactHistoryCSV(writer io.Writer, artifacts []journal.Artifact) error {
+	csvWriter := csv.NewWriter(writer)
+	if err := csvWriter.Write([]string{
+		"run_id", "job_name", "database_name", "source_host", "storage_key", "artifact_path",
+		"sidecar_path", "sidecar_schema_version", "sidecar_hash", "status", "error_category", "error_message",
+		"strategy", "base_artifact", "chain_depth", "raw_size", "stored_size", "compression", "encryption_type",
+		"checksum_algorithm", "compressed_checksum", "uncompressed_checksum",
+		"server_engine", "server_version", "server_arch", "duration_ms", "tool_version", "tool_edition", "created_at",
+	}); err != nil {
+		return err
+	}
+	for _, artifact := range artifacts {
+		if err := csvWriter.Write([]string{
+			artifact.RunID, artifact.JobName, artifact.DatabaseName, artifact.SourceHost, artifact.StorageKey,
+			artifact.ArtifactPath, artifact.SidecarPath, fmt.Sprint(artifact.SidecarSchemaVersion), artifact.SidecarHash,
+			artifact.Status, artifact.ErrorCategory, artifact.ErrorMessage, artifact.Strategy, artifact.BaseArtifact,
+			fmt.Sprint(artifact.ChainDepth), fmt.Sprint(artifact.RawSize), fmt.Sprint(artifact.StoredSize),
+			artifact.Compression, artifact.EncryptionType, artifact.ChecksumAlgorithm,
+			artifact.CompressedChecksum, artifact.UncompressedChecksum, artifact.ServerEngine,
+			artifact.ServerVersion, artifact.ServerArch, fmt.Sprint(artifact.DurationMS),
+			artifact.ToolVersion, artifact.ToolEdition, artifact.CreatedAt.Format(time.RFC3339Nano),
 		}); err != nil {
 			return err
 		}
