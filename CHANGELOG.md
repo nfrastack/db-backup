@@ -10,6 +10,7 @@
     - add advanced history lookup (supporter)
     - add structured run tasks and toggleable task event/progress logging
     - add journal status, history, and export commands
+    - add internal job tracing
     - mirror sidecar metadata, hashes, and checksums into the journal
 
 ## 5.1.0 2026-11-27 <code at nfrastack dot com>

@@ -27,15 +27,7 @@ import (
 type Filter = journal.HistoryFilter
 type ArtifactFilter = journal.ArtifactFilter
 
-type Event struct {
-	ID          int64
-	RunID       string
-	Sequence    int
-	Type        string
-	Actor       string
-	OccurredAt  time.Time
-	PayloadJSON string
-}
+type Event = journal.Event
 
 type Store struct {
 	db      *sql.DB
