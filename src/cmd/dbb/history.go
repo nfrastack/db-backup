@@ -126,16 +126,130 @@ func resolveHistoryFilter(jobName, status, since string, limit int) (journal.His
 
 func cmdJournal(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "ERROR: journal: expected subcommand export")
+		fmt.Fprintln(os.Stderr, "ERROR: journal: expected subcommand export or support")
 		return 1
 	}
 	switch args[0] {
 	case "export":
 		return cmdExport(args[1:])
+	case "support":
+		return cmdJournalSupport(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "ERROR: journal: unknown subcommand %q\n", args[0])
 		return 1
 	}
+}
+
+type supportSummary struct {
+	ToolVersion   string            `json:"tool_version"`
+	RunID         string            `json:"run_id"`
+	JobName       string            `json:"job_name"`
+	Engine        string            `json:"engine"`
+	Trigger       string            `json:"trigger"`
+	Status        string            `json:"status"`
+	QueuedAt      time.Time         `json:"queued_at"`
+	StartedAt     time.Time         `json:"started_at,omitempty"`
+	FinishedAt    time.Time         `json:"finished_at,omitempty"`
+	ErrorCategory string            `json:"error_category,omitempty"`
+	Tasks         []supportTask     `json:"tasks"`
+	Artifacts     []supportArtifact `json:"artifacts"`
+}
+
+type supportTask struct {
+	Sequence      int    `json:"sequence"`
+	TaskID        string `json:"task_id"`
+	Status        string `json:"status"`
+	DurationMS    int64  `json:"duration_ms"`
+	ErrorCategory string `json:"error_category,omitempty"`
+}
+
+type supportArtifact struct {
+	DatabaseName      string `json:"database_name"`
+	StorageKey        string `json:"storage_key"`
+	Status            string `json:"status"`
+	RawSize           int64  `json:"raw_size"`
+	StoredSize        int64  `json:"stored_size"`
+	ChecksumAlgorithm string `json:"checksum_algorithm,omitempty"`
+	ServerVersion     string `json:"server_version,omitempty"`
+	DurationMS        int64  `json:"duration_ms"`
+}
+
+func cmdJournalSupport(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: journal support: run ID required")
+		return 1
+	}
+	runID := args[0]
+	fs := flag.NewFlagSet("journal support "+runID, flag.ExitOnError)
+	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
+	format := fs.String("format", "json", "Output format (json|text)")
+	fs.Parse(args[1:])
+	if *format != "json" && *format != "text" {
+		fmt.Fprintf(os.Stderr, "ERROR: journal support: unsupported format %q\n", *format)
+		return 1
+	}
+	cfg := globalJournalConfig
+	cfg.StateDir = *stateDir
+	store, err := journal.OpenConfig(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal support: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+	ctx := context.Background()
+	run, err := store.Run(ctx, runID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal support: %v\n", err)
+		return 1
+	}
+	tasks, err := store.TasksForRun(ctx, runID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal support: %v\n", err)
+		return 1
+	}
+	artifacts, err := store.ArtifactsForRun(ctx, runID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal support: %v\n", err)
+		return 1
+	}
+	summary := supportSummary{
+		ToolVersion: run.ToolVersion, RunID: run.ID, JobName: run.JobName, Engine: run.Engine,
+		Trigger: run.Trigger, Status: run.Status, QueuedAt: run.QueuedAt, StartedAt: run.StartedAt,
+		FinishedAt: run.FinishedAt, ErrorCategory: run.ErrorCategory,
+		Tasks: []supportTask{}, Artifacts: []supportArtifact{},
+	}
+	for _, task := range tasks {
+		var duration int64
+		if !task.StartedAt.IsZero() && !task.FinishedAt.IsZero() {
+			duration = task.FinishedAt.Sub(task.StartedAt).Milliseconds()
+		}
+		summary.Tasks = append(summary.Tasks, supportTask{
+			Sequence: task.TaskSeq, TaskID: task.TaskID, Status: task.Status,
+			DurationMS: duration, ErrorCategory: task.ErrorCategory,
+		})
+	}
+	for _, artifact := range artifacts {
+		summary.Artifacts = append(summary.Artifacts, supportArtifact{
+			DatabaseName: artifact.DatabaseName, StorageKey: artifact.StorageKey, Status: artifact.Status,
+			RawSize: artifact.RawSize, StoredSize: artifact.StoredSize,
+			ChecksumAlgorithm: artifact.ChecksumAlgorithm, ServerVersion: artifact.ServerVersion,
+			DurationMS: artifact.DurationMS,
+		})
+	}
+	if *format == "text" {
+		fmt.Fprintf(os.Stdout, "Run: %s\nJob: %s\nStatus: %s\nTool: %s\n", run.ID, run.JobName, run.Status, run.ToolVersion)
+		for _, task := range summary.Tasks {
+			fmt.Fprintf(os.Stdout, "%02d %-16s %-12s %dms %s\n", task.Sequence, task.TaskID, task.Status, task.DurationMS, task.ErrorCategory)
+		}
+		return 0
+	}
+	data, err := json.MarshalIndent(summary, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal support: %v\n", err)
+		return 1
+	}
+	fmt.Println(string(data))
+	return 0
 }
 
 func cmdHistory(args []string) int {
@@ -277,18 +391,8 @@ func cmdExport(args []string) int {
 			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "artifacts", nil, artifacts)
 		}
 	case "events":
-		store, openErr := journal.OpenConfig(cfg)
-		if openErr != nil {
-			err = openErr
-			break
-		}
-		defer store.Close()
-		if _, runErr := store.Run(context.Background(), *runID); runErr != nil {
-			err = runErr
-			break
-		}
 		var events []journal.Event
-		events, err = store.Events(context.Background(), *runID, *limit)
+		events, err = journal.QueryEvents(context.Background(), cfg, *runID, *limit)
 		if err == nil {
 			err = writeEventHistory(writer, strings.ToLower(*format), events)
 		}

@@ -62,6 +62,22 @@ func CommunityHistory(ctx context.Context, cfg Config, filter HistoryFilter) ([]
 	return runs, nil
 }
 
+type EventProvider func(context.Context, Config, string, int) ([]Event, error)
+
+var eventProvider EventProvider = func(context.Context, Config, string, int) ([]Event, error) {
+	return nil, fmt.Errorf("full event export requires a Supporter license")
+}
+
+func SetEventProvider(provider EventProvider) {
+	if provider != nil {
+		eventProvider = provider
+	}
+}
+
+func QueryEvents(ctx context.Context, cfg Config, runID string, limit int) ([]Event, error) {
+	return eventProvider(ctx, cfg, runID, limit)
+}
+
 type ArtifactHistoryProvider func(context.Context, Config, ArtifactFilter) ([]Artifact, error)
 
 var artifactHistoryProvider ArtifactHistoryProvider = CommunityArtifactHistory
