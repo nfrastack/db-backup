@@ -207,6 +207,16 @@ type NotificationHistoryEntry struct {
 	Reason   string
 }
 
+type NotificationHistoryFilter struct {
+	Limit          int
+	Decision       string
+	Reason         string
+	Channel        string
+	JobName        string
+	EventType      string
+	DeliveryStatus string
+}
+
 type DigestBatch struct {
 	Channel        string
 	DestinationKey string
@@ -1082,10 +1092,15 @@ func (s *Store) dueNotifications(ctx context.Context, now time.Time, limit int, 
 }
 
 func (s *Store) NotificationHistory(ctx context.Context, limit int) ([]NotificationHistoryEntry, error) {
+	return s.NotificationHistoryFiltered(ctx, NotificationHistoryFilter{Limit: limit})
+}
+
+func (s *Store) NotificationHistoryFiltered(ctx context.Context, filter NotificationHistoryFilter) ([]NotificationHistoryEntry, error) {
+	limit := filter.Limit
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.query(ctx, `SELECT
+	query := `SELECT
 		d.event_id, e.event_key, e.run_id, e.occurred_at_ns, e.event_type, e.severity, e.job_name, e.engine, e.status,
 		e.task_id, e.task_seq, e.task_kind, e.task_name, e.payload_json,
 		d.channel, d.destination_key, d.decision, d.reason,
@@ -1093,7 +1108,27 @@ func (s *Store) NotificationHistory(ctx context.Context, limit int) ([]Notificat
 		FROM notification_decisions d
 		JOIN notification_events e ON e.id = d.event_id
 		LEFT JOIN notification_outbox o ON o.event_id = d.event_id AND o.channel = d.channel AND o.destination_key = d.destination_key
-		ORDER BY d.id DESC LIMIT ?`, limit)
+		WHERE 1 = 1`
+	args := []any{}
+	for _, condition := range []struct {
+		query string
+		value string
+	}{
+		{query: ` AND d.decision = ?`, value: filter.Decision},
+		{query: ` AND d.reason = ?`, value: filter.Reason},
+		{query: ` AND d.channel = ?`, value: filter.Channel},
+		{query: ` AND e.job_name = ?`, value: filter.JobName},
+		{query: ` AND e.event_type = ?`, value: filter.EventType},
+		{query: ` AND COALESCE(o.status, d.decision) = ?`, value: filter.DeliveryStatus},
+	} {
+		if condition.value != "" {
+			query += condition.query
+			args = append(args, condition.value)
+		}
+	}
+	query += ` ORDER BY d.id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list notification history: %w", err)
 	}

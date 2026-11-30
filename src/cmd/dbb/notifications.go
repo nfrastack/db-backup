@@ -217,6 +217,12 @@ func cmdNotificationsHistory(args []string) int {
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	limit := fs.Int("limit", 100, "Maximum deliveries to show")
 	format := fs.String("format", "text", "Output format (text|json)")
+	decision := fs.String("decision", "", "Filter by decision (selected|suppressed)")
+	reason := fs.String("reason", "", "Filter by suppression reason")
+	channel := fs.String("channel", "", "Filter by provider channel")
+	job := fs.String("job", "", "Filter by job name")
+	eventType := fs.String("event", "", "Filter by event type")
+	status := fs.String("status", "", "Filter by delivery status")
 	fs.Parse(args)
 	if *limit <= 0 {
 		fmt.Fprintln(os.Stderr, "ERROR: notifications history: --limit must be positive")
@@ -234,7 +240,10 @@ func cmdNotificationsHistory(args []string) int {
 		return 1
 	}
 	defer store.Close()
-	history, err := store.NotificationHistory(context.Background(), *limit)
+	history, err := store.NotificationHistoryFiltered(context.Background(), journal.NotificationHistoryFilter{
+		Limit: *limit, Decision: *decision, Reason: *reason, Channel: *channel,
+		JobName: *job, EventType: *eventType, DeliveryStatus: *status,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: notifications history: %v\n", err)
 		return 1

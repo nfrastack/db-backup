@@ -29,6 +29,7 @@
        - notification retry and replay (supporter)
        - notification destination muting (supporter)
        - notification destination testing
+       - notification history filters
        - notification message templates (supporter)
        - community email notification branding
        - bump usage stats schema to version 6
