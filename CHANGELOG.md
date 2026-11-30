@@ -22,6 +22,7 @@
        - notification quiet hours (supporter)
        - notification deduplication (supporter)
        - notification cooldowns (supporter)
+       - notification rate limits (supporter)
        - bump usage stats schema to version 6
 
 ## 5.2.0dev

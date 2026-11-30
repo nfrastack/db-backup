@@ -72,6 +72,9 @@ func validateNotifications(profile *config.NotificationConfig) error {
 		if _, _, err := decodeCooldown(cfg); err != nil {
 			return fmt.Errorf("notification destination %q: %w", name, err)
 		}
+		if _, _, err := decodeRateLimit(cfg); err != nil {
+			return fmt.Errorf("notification destination %q: %w", name, err)
+		}
 	}
 	return nil
 }
@@ -151,6 +154,17 @@ func supporterDestinations(ctx context.Context, profile *config.NotificationConf
 			destinations = append(destinations, journal.NotificationDestination{
 				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
 				Suppressed: true, Reason: "cooldown",
+			})
+			continue
+		}
+		suppressed, err = rateLimitSuppresses(ctx, store, profile.Destinations[name], providerType, name, event, time.Now().UTC())
+		if err != nil {
+			return nil, fmt.Errorf("notification destination %q: %w", name, err)
+		}
+		if suppressed {
+			destinations = append(destinations, journal.NotificationDestination{
+				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+				Suppressed: true, Reason: "rate_limit",
 			})
 			continue
 		}
