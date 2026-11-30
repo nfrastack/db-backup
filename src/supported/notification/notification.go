@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
@@ -61,6 +62,9 @@ func validateNotifications(profile *config.NotificationConfig) error {
 		if _, err := decodeDestinationFilter(cfg); err != nil {
 			return fmt.Errorf("notification destination %q: %w", name, err)
 		}
+		if _, _, err := decodeQuietHours(cfg); err != nil {
+			return fmt.Errorf("notification destination %q: %w", name, err)
+		}
 	}
 	return nil
 }
@@ -107,6 +111,17 @@ func supporterDestinations(profile *config.NotificationConfig, event journal.Not
 			destinations = append(destinations, journal.NotificationDestination{
 				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
 				Suppressed: true, Reason: "destination_filter",
+			})
+			continue
+		}
+		hours, configured, err := decodeQuietHours(profile.Destinations[name])
+		if err != nil {
+			return nil, fmt.Errorf("notification destination %q: %w", name, err)
+		}
+		if configured && quietHoursActive(hours, event, time.Now().UTC()) {
+			destinations = append(destinations, journal.NotificationDestination{
+				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+				Suppressed: true, Reason: "quiet_hours",
 			})
 			continue
 		}
