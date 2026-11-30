@@ -15,6 +15,7 @@
        - add supporter rocketchat notification provider
        - add supporter zulip notification provider
        - add supporter uptime kuma monitor provider
+       - add supporter apprise api notification provider
 
 ## 5.2.0dev
 
