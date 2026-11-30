@@ -25,6 +25,7 @@
        - notification rate limits (supporter)
        - notification digest scheduling (supporter)
        - digest send conditions (supporter)
+       - custom digest templates (supporter)
        - notification message templates (supporter)
        - community email notification branding
        - bump usage stats schema to version 6

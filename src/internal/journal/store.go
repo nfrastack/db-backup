@@ -1302,7 +1302,7 @@ func (s *Store) DigestEvents(ctx context.Context, channel, destinationKey string
 	return events, rows.Err()
 }
 
-func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey string, now, since time.Time, allowEmpty bool) (string, int, error) {
+func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey string, now, since time.Time, allowEmpty bool, summary string) (string, int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", 0, fmt.Errorf("begin notification digest batch: %w", err)
@@ -1345,7 +1345,14 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	if len(items) > 0 {
 		eventKey = "digest:" + strconv.FormatInt(items[0].id, 10)
 	}
-	payload, err := json.Marshal(map[string]any{"message": digestSummary(items)})
+	if summary == "" {
+		if len(items) == 0 {
+			summary = "No notification events in this window."
+		} else {
+			summary = digestSummary(items)
+		}
+	}
+	payload, err := json.Marshal(map[string]any{"message": summary})
 	if err != nil {
 		return "", 0, fmt.Errorf("encode notification digest: %w", err)
 	}

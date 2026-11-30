@@ -5,8 +5,13 @@
 package notification
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
+	"text/template"
 	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
@@ -137,7 +142,11 @@ func flushDigests(ctx context.Context, store *journal.Store, resolver Destinatio
 			}
 			continue
 		}
-		eventKey, _, err := store.CreateDigestBatch(ctx, batch.Channel, batch.DestinationKey, now, since, schedule.sendWhen == "always")
+		summary, err := renderDigestSummary(profile.Destinations[batch.DestinationKey], events, since, now)
+		if err != nil {
+			return err
+		}
+		eventKey, _, err := store.CreateDigestBatch(ctx, batch.Channel, batch.DestinationKey, now, since, schedule.sendWhen == "always", summary)
 		if err != nil {
 			return err
 		}
@@ -148,6 +157,51 @@ func flushDigests(ctx context.Context, store *journal.Store, resolver Destinatio
 		}
 	}
 	return nil
+}
+
+func renderDigestSummary(cfg map[string]any, events []journal.DigestEvent, since, until time.Time) (string, error) {
+	digest, _ := cfg["digest"].(map[string]any)
+	raw, _ := digest["template"].(string)
+	if raw == "" {
+		return "", nil
+	}
+	messageTemplate, err := template.New("digest").Option("missingkey=error").Funcs(template.FuncMap{
+		"json": func(value any) (string, error) {
+			data, err := json.Marshal(value)
+			return string(data), err
+		},
+	}).Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("parse digest template: %w", err)
+	}
+	problems := 0
+	values := make([]map[string]any, 0, len(events))
+	lines := make([]string, 0, len(events))
+	for _, event := range events {
+		payload := map[string]any{}
+		if json.Unmarshal([]byte(event.PayloadJSON), &payload) != nil {
+			payload = map[string]any{}
+		}
+		if event.Status == journal.StatusFailed || event.Severity == "error" || event.Severity == "critical" {
+			problems++
+		}
+		value := map[string]any{
+			"JobName": event.JobName, "Type": event.EventType, "Severity": event.Severity,
+			"Status": event.Status, "TaskName": event.TaskName, "OccurredAt": event.OccurredAt,
+			"Payload": payload, "Category": payload["category"], "Message": payload["message"],
+		}
+		values = append(values, value)
+		lines = append(lines, event.JobName+" "+event.Status)
+	}
+	data := map[string]any{
+		"Count": len(events), "Problems": problems, "Since": since, "Until": until,
+		"Events": values, "Text": strings.Join(lines, "\n"),
+	}
+	var rendered bytes.Buffer
+	if err := messageTemplate.Execute(&rendered, data); err != nil {
+		return "", fmt.Errorf("render digest template: %w", err)
+	}
+	return rendered.String(), nil
 }
 
 type digestSchedule struct {
