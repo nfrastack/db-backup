@@ -30,6 +30,7 @@ func init() {
 	core.RegisterProvider("telegram", telegramProvider{})
 	core.RegisterProvider("teams", teamsProvider{})
 	core.RegisterProvider("ntfy", ntfyProvider{})
+	core.RegisterProvider("rocketchat", rocketChatProvider{})
 }
 
 func validateNotifications(profile *config.NotificationConfig) error {
