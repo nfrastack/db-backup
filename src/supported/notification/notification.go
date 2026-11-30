@@ -63,6 +63,9 @@ func validateNotifications(profile *config.NotificationConfig) error {
 		if _, err := decodeDestinationFilter(cfg); err != nil {
 			return fmt.Errorf("notification destination %q: %w", name, err)
 		}
+		if _, err := destinationEnabled(cfg); err != nil {
+			return fmt.Errorf("notification destination %q: %w", name, err)
+		}
 		if _, _, err := decodeQuietHours(cfg); err != nil {
 			return fmt.Errorf("notification destination %q: %w", name, err)
 		}
@@ -120,6 +123,17 @@ func supporterDestinations(ctx context.Context, profile *config.NotificationConf
 		providerType, err := destinationType(profile.Destinations[name])
 		if err != nil {
 			return nil, fmt.Errorf("notification destination %q: %w", name, err)
+		}
+		enabled, err := destinationEnabled(profile.Destinations[name])
+		if err != nil {
+			return nil, fmt.Errorf("notification destination %q: %w", name, err)
+		}
+		if !enabled {
+			destinations = append(destinations, journal.NotificationDestination{
+				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+				Suppressed: true, Reason: "disabled",
+			})
+			continue
 		}
 		if !core.ProviderExists(providerType) {
 			return nil, fmt.Errorf("notification destination %q: unknown provider %q", name, providerType)

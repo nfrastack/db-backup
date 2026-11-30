@@ -23,6 +23,18 @@ type destinationFilter struct {
 	Status   []string `yaml:"status"`
 }
 
+func destinationEnabled(cfg map[string]any) (bool, error) {
+	value, exists := cfg["enabled"]
+	if !exists || value == nil {
+		return true, nil
+	}
+	enabled, ok := value.(bool)
+	if !ok {
+		return false, fmt.Errorf("destination enabled must be a boolean")
+	}
+	return enabled, nil
+}
+
 func decodeDestinationFilter(cfg map[string]any) (destinationFilter, error) {
 	value, exists := cfg["events"]
 	if !exists || value == nil {
