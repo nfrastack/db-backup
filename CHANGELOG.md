@@ -1,4 +1,4 @@
-## dev
+## 5.1.1 2026-12-01 <code at nfrastack dot com>
 
    ### Added
      - maintenance additions
