@@ -72,14 +72,56 @@ func Emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 }
 
 func Test(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig) error {
-	if profile == nil || (profile.Webhook == nil && profile.SMTP == nil) {
-		return errors.New("notification test requires a webhook or smtp destination")
+	if profile == nil || (profile.Webhook == nil && profile.SMTP == nil && len(profile.Destinations) == 0) {
+		return errors.New("notification test requires at least one destination")
 	}
+	return emit(ctx, journalCfg, profile, testNotificationEvent(), true)
+}
+
+func TestDestination(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, name string) error {
+	if profile == nil {
+		return errors.New("notification profile is required")
+	}
+	clone := *profile
+	clone.Webhook = nil
+	clone.SMTP = nil
+	clone.Destinations = nil
+	clone.Routing = nil
+	switch name {
+	case "webhook":
+		if profile.Webhook == nil {
+			return errors.New("webhook destination is not configured")
+		}
+		clone.Webhook = profile.Webhook
+	case "smtp":
+		if profile.SMTP == nil {
+			return errors.New("smtp destination is not configured")
+		}
+		clone.SMTP = profile.SMTP
+	default:
+		cfg, exists := profile.Destinations[name]
+		if !exists {
+			return fmt.Errorf("notification destination %q is not configured", name)
+		}
+		clean := make(map[string]any, len(cfg))
+		for key, value := range cfg {
+			switch key {
+			case "enabled", "events", "quiet_hours", "dedupe", "cooldown", "rate_limit", "digest":
+				continue
+			}
+			clean[key] = value
+		}
+		clone.Destinations = map[string]map[string]any{name: clean}
+	}
+	return emit(ctx, journalCfg, &clone, testNotificationEvent(), true)
+}
+
+func testNotificationEvent() journal.NotificationEvent {
 	key := "notification-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	return emit(ctx, journalCfg, profile, journal.NotificationEvent{
+	return journal.NotificationEvent{
 		Key: key, Type: journal.EventRunSucceeded, Severity: "info", JobName: "notification-test",
 		Status: journal.StatusSucceeded, Payload: map[string]any{"test": true}, OccurredAt: time.Now().UTC(),
-	}, true)
+	}
 }
 
 func emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent, force bool) error {

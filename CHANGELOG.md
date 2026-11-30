@@ -28,6 +28,7 @@
        - custom digest templates (supporter)
        - notification retry and replay (supporter)
        - notification destination muting (supporter)
+       - notification destination testing
        - notification message templates (supporter)
        - community email notification branding
        - bump usage stats schema to version 6
