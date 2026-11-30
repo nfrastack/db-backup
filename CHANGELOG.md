@@ -3,7 +3,9 @@
 ## 5.2.0dev
 
    ### Added
-     - add notifications output
+     - add notifications
+       - add webhook support
+       - add smtp support
 
    ### Changed
      - logging changes

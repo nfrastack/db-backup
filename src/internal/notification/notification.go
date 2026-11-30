@@ -72,8 +72,8 @@ func Emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 }
 
 func Test(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig) error {
-	if profile == nil || profile.Webhook == nil {
-		return errors.New("notification test requires a webhook destination")
+	if profile == nil || (profile.Webhook == nil && profile.SMTP == nil) {
+		return errors.New("notification test requires a webhook or smtp destination")
 	}
 	key := "notification-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	return emit(ctx, journalCfg, profile, journal.NotificationEvent{
@@ -119,41 +119,69 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 		log.Warn("notifications", "recovered interrupted deliveries", "count", recovered)
 	}
 	log.Debug("notifications", "event enqueued", "event_key", event.Key, "event_type", event.Type, "destinations", len(destinations))
-	if profile.Webhook == nil {
-		return nil
-	}
-	due, err := store.DueNotificationsForChannel(ctx, time.Now().Add(time.Second), 1000, "webhook")
-	if err != nil {
-		return err
-	}
-	for _, item := range due {
-		if item.EventKey != event.Key || item.Channel != "webhook" {
+	var immediateErrors []error
+	for _, channel := range []string{"webhook", "smtp"} {
+		if channel == "webhook" && profile.Webhook == nil {
 			continue
 		}
-		return deliverWebhook(ctx, store, profile, item)
+		if channel == "smtp" && profile.SMTP == nil {
+			continue
+		}
+		due, err := store.DueNotificationsForChannel(ctx, time.Now().Add(time.Second), 1000, channel)
+		if err != nil {
+			immediateErrors = append(immediateErrors, err)
+			continue
+		}
+		for _, item := range due {
+			if item.EventKey != event.Key || item.Channel != channel {
+				continue
+			}
+			var deliveryErr error
+			if channel == "webhook" {
+				deliveryErr = deliverWebhook(ctx, store, profile, item)
+			} else {
+				deliveryErr = deliverSMTP(ctx, store, profile, item)
+			}
+			if deliveryErr != nil {
+				immediateErrors = append(immediateErrors, deliveryErr)
+			}
+			break
+		}
 	}
-	return nil
+	return errors.Join(immediateErrors...)
 }
 
 func deliverWebhook(ctx context.Context, store *journal.Store, profile *config.NotificationConfig, item journal.Notification) error {
+	return deliver(ctx, store, profile, item, "webhook", func() error {
+		return SendWebhook(ctx, profile.Webhook, item)
+	})
+}
+
+func deliverSMTP(ctx context.Context, store *journal.Store, profile *config.NotificationConfig, item journal.Notification) error {
+	return deliver(ctx, store, profile, item, "smtp", func() error {
+		return SendSMTP(ctx, profile.SMTP, item)
+	})
+}
+
+func deliver(ctx context.Context, store *journal.Store, profile *config.NotificationConfig, item journal.Notification, channel string, send func() error) error {
 	maxAttempts, _, err := deliveryPolicy(profile)
 	if err != nil {
 		return err
 	}
 	attempt, err := store.StartNotificationAttempt(ctx, item.ID)
 	if err != nil {
-		log.Warn("notifications", "delivery claim failed", "event_key", item.EventKey, "error", err.Error())
+		log.Warn("notifications", "delivery claim failed", "event_key", item.EventKey, "channel", channel, "error", err.Error())
 		return err
 	}
 	started := time.Now()
-	log.Debug("notifications", "webhook delivery started", "event_key", item.EventKey, "attempt", attempt)
-	sendErr := SendWebhook(ctx, profile.Webhook, item)
+	log.Debug("notifications", "delivery started", "event_key", item.EventKey, "channel", channel, "attempt", attempt)
+	sendErr := send()
 	if sendErr == nil {
 		if err := store.FinishNotificationAttempt(ctx, item.ID, attempt, "sent", "", time.Since(started), time.Time{}); err != nil {
-			log.Warn("notifications", "delivery result persistence failed", "event_key", item.EventKey, "error", err.Error())
+			log.Warn("notifications", "delivery result persistence failed", "event_key", item.EventKey, "channel", channel, "error", err.Error())
 			return err
 		}
-		log.Debug("notifications", "webhook delivered", "event_key", item.EventKey, "attempt", attempt)
+		log.Debug("notifications", "delivery sent", "event_key", item.EventKey, "channel", channel, "attempt", attempt)
 		return nil
 	}
 	message := strings.ReplaceAll(strings.TrimSpace(sendErr.Error()), "\n", " ")
@@ -165,10 +193,10 @@ func deliverWebhook(ctx context.Context, store *journal.Store, profile *config.N
 	}
 	finishErr := store.FinishNotificationAttempt(ctx, item.ID, attempt, status, message, time.Since(started), nextAttemptAt)
 	if finishErr != nil {
-		log.Warn("notifications", "delivery failure persistence failed", "event_key", item.EventKey, "error", finishErr.Error())
+		log.Warn("notifications", "delivery failure persistence failed", "event_key", item.EventKey, "channel", channel, "error", finishErr.Error())
 		return errors.Join(sendErr, finishErr)
 	}
-	log.Warn("notifications", "webhook delivery failed", "event_key", item.EventKey, "attempt", attempt, "status", status, "error", message)
+	log.Warn("notifications", "delivery failed", "event_key", item.EventKey, "channel", channel, "attempt", attempt, "status", status, "error", message)
 	return sendErr
 }
 

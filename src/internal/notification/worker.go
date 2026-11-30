@@ -42,25 +42,33 @@ func Drain(ctx context.Context, journalCfg journal.Config, resolver ProfileResol
 	if recovered > 0 {
 		log.Warn("notifications", "worker recovered interrupted deliveries", "count", recovered)
 	}
-	due, err := store.DueNotificationsForChannel(ctx, time.Now(), limit, "webhook")
-	if err != nil {
-		return 0, err
-	}
 	delivered := 0
 	var deliveryErrors []error
-	for _, item := range due {
-		if item.Channel != "webhook" {
-			continue
-		}
-		profile := resolver(item.JobName)
-		if profile == nil || profile.Webhook == nil {
-			continue
-		}
-		if err := deliverWebhook(ctx, store, profile, item); err != nil {
+	for _, channel := range []string{"webhook", "smtp"} {
+		due, err := store.DueNotificationsForChannel(ctx, time.Now(), limit, channel)
+		if err != nil {
 			deliveryErrors = append(deliveryErrors, err)
 			continue
 		}
-		delivered++
+		for _, item := range due {
+			profile := resolver(item.JobName)
+			if profile == nil {
+				continue
+			}
+			var deliveryErr error
+			if channel == "webhook" && profile.Webhook != nil {
+				deliveryErr = deliverWebhook(ctx, store, profile, item)
+			} else if channel == "smtp" && profile.SMTP != nil {
+				deliveryErr = deliverSMTP(ctx, store, profile, item)
+			} else {
+				continue
+			}
+			if deliveryErr != nil {
+				deliveryErrors = append(deliveryErrors, deliveryErr)
+				continue
+			}
+			delivered++
+		}
 	}
 	return delivered, errors.Join(deliveryErrors...)
 }

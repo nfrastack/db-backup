@@ -146,13 +146,15 @@ type WebhookConfig struct {
 }
 
 type SMTPConfig struct {
-	Host     string   `yaml:"host"`
-	Port     int      `yaml:"port"`
-	TLS      string   `yaml:"tls,omitempty"`
-	Username string   `yaml:"username,omitempty"`
-	Password string   `yaml:"password,omitempty"`
-	From     string   `yaml:"from"`
-	To       []string `yaml:"to"`
+	Host      string     `yaml:"host"`
+	Port      int        `yaml:"port"`
+	TLS       string     `yaml:"tls,omitempty"`
+	TLSConfig *TLSConfig `yaml:"tls_config,omitempty"`
+	Username  string     `yaml:"username,omitempty"`
+	Password  string     `yaml:"password,omitempty"`
+	From      string     `yaml:"from"`
+	To        []string   `yaml:"to"`
+	BCC       []string   `yaml:"bcc,omitempty"`
 }
 
 type MaintenanceConfig struct {
