@@ -11,6 +11,7 @@
        - add supporter mattermost notification provider
        - add supporter telegram notification provider
        - add supporter teams notification provider
+       - add supporter ntfy notification provider
 
 ## 5.2.0dev
 
