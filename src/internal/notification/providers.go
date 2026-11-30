@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
@@ -17,11 +18,15 @@ type Provider interface {
 	Send(ctx context.Context, cfg map[string]any, item journal.Notification) error
 }
 
+type DecisionStore interface {
+	HasSentNotification(ctx context.Context, channel, destinationKey, jobName, eventType string, since time.Time) (bool, error)
+}
+
 var (
 	providerMu sync.RWMutex
 	providers  = make(map[string]Provider)
 
-	SupporterDestinations func(*config.NotificationConfig, journal.NotificationEvent) ([]journal.NotificationDestination, error)
+	SupporterDestinations func(context.Context, *config.NotificationConfig, journal.NotificationEvent, DecisionStore) ([]journal.NotificationDestination, error)
 )
 
 func RegisterProvider(name string, provider Provider) {

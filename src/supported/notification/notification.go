@@ -10,6 +10,7 @@
 package notification
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -65,11 +66,14 @@ func validateNotifications(profile *config.NotificationConfig) error {
 		if _, _, err := decodeQuietHours(cfg); err != nil {
 			return fmt.Errorf("notification destination %q: %w", name, err)
 		}
+		if _, _, err := decodeDedupe(cfg); err != nil {
+			return fmt.Errorf("notification destination %q: %w", name, err)
+		}
 	}
 	return nil
 }
 
-func supporterDestinations(profile *config.NotificationConfig, event journal.NotificationEvent) ([]journal.NotificationDestination, error) {
+func supporterDestinations(ctx context.Context, profile *config.NotificationConfig, event journal.NotificationEvent, store core.DecisionStore) ([]journal.NotificationDestination, error) {
 	if profile == nil || len(profile.Destinations) == 0 {
 		return nil, nil
 	}
@@ -122,6 +126,17 @@ func supporterDestinations(profile *config.NotificationConfig, event journal.Not
 			destinations = append(destinations, journal.NotificationDestination{
 				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
 				Suppressed: true, Reason: "quiet_hours",
+			})
+			continue
+		}
+		suppressed, err := dedupeSuppresses(ctx, store, profile.Destinations[name], providerType, name, event, time.Now().UTC())
+		if err != nil {
+			return nil, fmt.Errorf("notification destination %q: %w", name, err)
+		}
+		if suppressed {
+			destinations = append(destinations, journal.NotificationDestination{
+				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+				Suppressed: true, Reason: "dedupe",
 			})
 			continue
 		}

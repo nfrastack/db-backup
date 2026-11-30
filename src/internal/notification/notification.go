@@ -98,12 +98,18 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 	if profile.SMTP != nil {
 		destinations = append(destinations, journal.NotificationDestination{Channel: "smtp", Key: "smtp", DedupeKey: event.Key + ":smtp"})
 	}
+	var store *journal.Store
 	if len(profile.Destinations) > 0 {
 		if SupporterDestinations == nil {
 			return errors.New("notification destinations require Supporter")
 		}
-		extra, err := SupporterDestinations(profile, event)
+		store, err = journal.OpenConfig(journalCfg)
 		if err != nil {
+			return err
+		}
+		extra, err := SupporterDestinations(ctx, profile, event, store)
+		if err != nil {
+			store.Close()
 			return err
 		}
 		destinations = append(destinations, extra...)
@@ -115,11 +121,16 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 		}
 	}
 	if len(destinations) == 0 {
+		if store != nil {
+			store.Close()
+		}
 		return nil
 	}
-	store, err := journal.OpenConfig(journalCfg)
-	if err != nil {
-		return err
+	if store == nil {
+		store, err = journal.OpenConfig(journalCfg)
+		if err != nil {
+			return err
+		}
 	}
 	defer store.Close()
 	if err := store.EnqueueNotification(ctx, event, destinations); err != nil {

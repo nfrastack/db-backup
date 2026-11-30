@@ -1118,6 +1118,29 @@ func (s *Store) NotificationHistory(ctx context.Context, limit int) ([]Notificat
 	return history, nil
 }
 
+func (s *Store) HasSentNotification(ctx context.Context, channel, destinationKey, jobName, eventType string, since time.Time) (bool, error) {
+	query := `SELECT COUNT(1)
+		FROM notification_decisions d
+		JOIN notification_events e ON e.id = d.event_id
+		JOIN notification_outbox o ON o.event_id = d.event_id AND o.channel = d.channel AND o.destination_key = d.destination_key
+		WHERE d.decision = 'selected' AND o.status = 'sent'
+		AND d.channel = ? AND d.destination_key = ? AND e.occurred_at_ns >= ?`
+	args := []any{channel, destinationKey, since.UTC().UnixNano()}
+	if jobName != "" {
+		query += ` AND e.job_name = ?`
+		args = append(args, jobName)
+	}
+	if eventType != "" {
+		query += ` AND e.event_type = ?`
+		args = append(args, eventType)
+	}
+	var count int
+	if err := s.queryRow(ctx, query, args...).Scan(&count); err != nil {
+		return false, fmt.Errorf("query sent notification history: %w", err)
+	}
+	return count > 0, nil
+}
+
 func (s *Store) StartNotificationAttempt(ctx context.Context, notificationID int64) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
