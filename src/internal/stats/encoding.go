@@ -19,7 +19,7 @@ import (
 const (
 	ToolDBBackup = "322"
 )
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 // db type codes jf1
 const (

@@ -121,6 +121,9 @@ func (b *ReportBuilder) Build(cfg *config.Config) (string, error) {
 	if len(jobs) > 0 {
 		vs = append(vs, "j="+strings.Join(jobs, "|"))
 	}
+	if options := encodeOptionCounts(collectOptionCounts(cfg, b.opts.Log)); options != "" {
+		vs = append(vs, "x="+options)
+	}
 	return strings.Join(vs, " "), nil
 }
 func NewReportBuilder(opts Options, instanceID, prevVers string, uptime time.Duration, outcomes []JobOutcome) *ReportBuilder {

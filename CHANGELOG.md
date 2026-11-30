@@ -16,6 +16,7 @@
        - add supporter zulip notification provider
        - add supporter uptime kuma monitor provider
        - add supporter apprise api notification provider
+       - bump usage stats schema to version 6
 
 ## 5.2.0dev
 

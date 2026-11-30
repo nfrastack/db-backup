@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,18 +17,23 @@ import (
 
 // decode the payload for human review
 type Decoded struct {
-	SchemaVersion   int     `json:"schema_version"`
-	InstanceID      string  `json:"instance_id"`
-	Tool            string  `json:"tool"`
-	Version         string  `json:"version"`
-	ReportedAt      string  `json:"reported_at,omitempty"`
-	PreviousVersion string  `json:"previous_version,omitempty"`
-	Runtime         Runtime `json:"runtime"`
-	UptimeHours     int     `json:"uptime_hours"`
-	JobCount        int     `json:"job_count"`
-	Log             Log     `json:"log"`
-	ImageVersion    string  `json:"image_version,omitempty"`
-	Jobs            []Job   `json:"jobs"`
+	SchemaVersion   int          `json:"schema_version"`
+	InstanceID      string       `json:"instance_id"`
+	Tool            string       `json:"tool"`
+	Version         string       `json:"version"`
+	ReportedAt      string       `json:"reported_at,omitempty"`
+	PreviousVersion string       `json:"previous_version,omitempty"`
+	Runtime         Runtime      `json:"runtime"`
+	UptimeHours     int          `json:"uptime_hours"`
+	JobCount        int          `json:"job_count"`
+	Log             Log          `json:"log"`
+	ImageVersion    string       `json:"image_version,omitempty"`
+	Jobs            []Job        `json:"jobs"`
+	Options         *OptionUsage `json:"options,omitempty"`
+}
+
+type OptionUsage struct {
+	Counts map[string]int `json:"counts"`
 }
 
 // decoded 4 digit runtime code
@@ -174,6 +180,10 @@ func DecodePayload(payload string) (*Decoded, error) {
 			d.ImageVersion = val
 		case "j":
 			d.Jobs = decodeJobs(val)
+		case "x":
+			if counts, err := decodeOptionCounts(val); err == nil && len(counts) > 0 {
+				d.Options = &OptionUsage{Counts: counts}
+			}
 		}
 	}
 	if !seenSchema || !seenTool {
@@ -241,6 +251,17 @@ func (d *Decoded) String() string {
 		fmt.Fprintf(&b, "image_version     %s\n", d.ImageVersion)
 	}
 	fmt.Fprintf(&b, "job_count         %d\n", d.JobCount)
+	if d.Options != nil && len(d.Options.Counts) > 0 {
+		fmt.Fprintf(&b, "options:\n")
+		keys := make([]string, 0, len(d.Options.Counts))
+		for key := range d.Options.Counts {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			fmt.Fprintf(&b, "  %-40s %d\n", key, d.Options.Counts[key])
+		}
+	}
 	for i, j := range d.Jobs {
 		fmt.Fprintf(&b, "job %d:\n", i+1)
 		fmt.Fprintf(&b, "  database      %s\n", j.Database)
