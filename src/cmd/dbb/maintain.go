@@ -32,6 +32,14 @@ func cmdMaintain(args []string) int {
 	checkTables := fs.Bool("check-tables", false, "Enable CHECK TABLE (MySQL) / DBCC (MSSQL)")
 	compact := fs.Bool("compact", false, "Enable compact (MongoDB)")
 	memPurge := fs.Bool("memory-purge", false, "Enable MEMORY PURGE (Redis)")
+	analyzeMode := fs.String("analyze-mode", "", "Postgres ANALYZE mode: default, missing-stats-only, staged (Supporter)")
+	repackTable := fs.String("repack-table", "", "Comma-separated postgres tables for PG19 REPACK (Supporter)")
+	vacuumSafe := fs.Bool("vacuum-safe", false, "Postgres production-safe VACUUM profile, PG19+ (Supporter)")
+	vacuumParallel := fs.Int("vacuum-parallel", -1, "Postgres VACUUM PARALLEL workers, PG19+ (Supporter)")
+	vacuumTables := fs.String("vacuum-tables", "", "Comma-separated postgres tables to VACUUM (Supporter)")
+	vacuumSchemas := fs.String("vacuum-schemas", "", "Comma-separated postgres schemas to VACUUM (Supporter)")
+	vacuumExclude := fs.String("vacuum-exclude", "", "Comma-separated postgres tables to skip (Supporter)")
+	vacuumBufferLimit := fs.String("vacuum-buffer-limit", "", "Postgres VACUUM BUFFER_USAGE_LIMIT e.g. 256MB, PG19+ (Supporter)")
 	dryRun := fs.Bool("dry-run", false, "Print what would be maintained without doing it")
 	fs.Parse(args)
 
@@ -112,10 +120,38 @@ func cmdMaintain(args []string) int {
 		CheckTables: optBool(checkTables),
 		Compact:     optBool(compact),
 		MemoryPurge: optBool(memPurge),
+		AnalyzeMode: strings.TrimSpace(*analyzeMode),
+	}
+	if *vacuumSafe {
+		t := true
+		f := false
+		mcfg.VacuumSkipLocked = &t
+		mcfg.VacuumTruncate = &f
+	}
+	if *vacuumParallel >= 0 {
+		mcfg.VacuumParallel = vacuumParallel
+	}
+	if s := strings.TrimSpace(*vacuumTables); s != "" {
+		mcfg.VacuumTables = splitCSV(s)
+	}
+	if s := strings.TrimSpace(*vacuumSchemas); s != "" {
+		mcfg.VacuumSchemas = splitCSV(s)
+	}
+	if s := strings.TrimSpace(*vacuumExclude); s != "" {
+		mcfg.VacuumExcludeTables = splitCSV(s)
+	}
+	if s := strings.TrimSpace(*vacuumBufferLimit); s != "" {
+		mcfg.VacuumBufferUsageLimit = s
+	}
+	if s := strings.TrimSpace(*repackTable); s != "" {
+		mcfg.RepackTables = splitCSV(s)
 	}
 
 	if *dryRun || runner.DryRun() {
 		fmt.Fprintf(os.Stderr, "[DRY-RUN] Would run maintenance on %s/%s:%d (db: %s)\n", *dbHost, *dbType, *dbPort, *dbName)
+		for _, line := range database.PlanMaintenance(mcfg) {
+			fmt.Fprintf(os.Stdout, "  - %s\n", line)
+		}
 		manualOpDetail = manualDetail{engine: *dbType}
 		return 0
 	}
@@ -150,4 +186,14 @@ func optBool(v *bool) *bool {
 		return v
 	}
 	return nil
+}
+
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

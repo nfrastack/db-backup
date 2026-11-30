@@ -26,6 +26,10 @@ func BuildTLSConfig(cfg *config.TLSConfig) (*tls.Config, error) {
 	return common.BuildTLSConfig(cfg)
 }
 
+func PlanMaintenance(cfg *MaintenanceCfg) []string {
+	return common.PlanMaintenance(cfg)
+}
+
 func CanonicalType(dbType string) string {
 	if spec := registry.LookupEngine(dbType); spec != nil {
 		return spec.Name

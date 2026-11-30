@@ -45,6 +45,20 @@ func (s *Scheduler) execMaintain(job config.JobConfig) error {
 		CheckTables: job.MaintenanceCfg.CheckTables,
 		Compact:     job.MaintenanceCfg.Compact,
 		MemoryPurge: job.MaintenanceCfg.MemoryPurge,
+		// PostgreSQL PG19 maintenance.
+		VacuumSkipLocked:       job.MaintenanceCfg.VacuumSkipLocked,
+		VacuumTruncate:         job.MaintenanceCfg.VacuumTruncate,
+		VacuumParallel:         job.MaintenanceCfg.VacuumParallel,
+		VacuumBufferUsageLimit: job.MaintenanceCfg.VacuumBufferUsageLimit,
+		VacuumCostDelayMs:      job.MaintenanceCfg.VacuumCostDelayMs,
+		VacuumCostLimit:        job.MaintenanceCfg.VacuumCostLimit,
+		VacuumSchemas:          job.MaintenanceCfg.VacuumSchemas,
+		VacuumTables:           job.MaintenanceCfg.VacuumTables,
+		VacuumExcludeTables:    job.MaintenanceCfg.VacuumExcludeTables,
+		AnalyzeMode:            job.MaintenanceCfg.AnalyzeMode,
+		RepackTables:           job.MaintenanceCfg.RepackTables,
+		RepackConcurrently:     job.MaintenanceCfg.RepackConcurrently,
+		RepackDiskMargin:       job.MaintenanceCfg.RepackDiskMargin,
 	}
 
 	if restricted := restrictedMaintenanceOps(job.MaintenanceCfg); len(restricted) > 0 {
@@ -127,6 +141,9 @@ func restrictedMaintenanceOps(cfg *config.MaintenanceConfig) []string {
 	}
 	if cfg.MemoryPurge != nil {
 		add(*cfg.MemoryPurge, "memory_purge")
+	}
+	if len(cfg.RepackTables) > 0 {
+		restricted = append(restricted, "repack")
 	}
 	return restricted
 }
