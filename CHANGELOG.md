@@ -1,11 +1,11 @@
 ## 5.3.0dev
 
-## 5.2.0dev
-
    ### Added
      - add notifications
        - add webhook support
        - add smtp support
+
+## 5.2.0dev
 
    ### Changed
      - logging changes

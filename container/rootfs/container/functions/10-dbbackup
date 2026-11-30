@@ -114,6 +114,15 @@ dbbackup_generate_configuration() {
             exit 1
         fi
         _dbbackup_apply_config_includes "${CONFIG_PATH%/}/${CONFIG_FILE}"
+        local notification_profile
+        while IFS= read -r notification_profile; do
+            [ -n "${notification_profile}" ] || continue
+            export DBB_V="${notification_profile}"
+            if ! yq -e '.profiles.notifications[strenv(DBB_V)] != null' "${CONFIG_PATH%/}/${CONFIG_FILE}" >/dev/null 2>&1; then
+                print_error "notification profile '${notification_profile}' not found"
+                exit 1
+            fi
+        done < <(yq -r '[.defaults.notifications, .jobs[]?.notifications] | map(. // "") | .[]' "${CONFIG_PATH%/}/${CONFIG_FILE}")
         return 0
     fi
 
@@ -161,6 +170,7 @@ dbbackup_generate_configuration() {
         DEFAULT_LOG_LEVEL DEFAULT_LOG_EVENTS DEFAULT_LOG_PROGRESS DEFAULT_MAINTENANCE DEFAULT_MAINTENANCE_ANALYZE DEFAULT_MAINTENANCE_CHECK_TABLES DEFAULT_MAINTENANCE_COMPACT \
         DEFAULT_MAINTENANCE_MEMORY_PURGE DEFAULT_MAINTENANCE_OPTIMIZE DEFAULT_MAINTENANCE_REINDEX DEFAULT_MAINTENANCE_SCHEDULE DEFAULT_MAINTENANCE_VACUUM \
         DEFAULT_NAME_EXCLUDE DEFAULT_ON_STORAGE_FAILURE \
+        DEFAULT_NOTIFICATIONS \
         DEFAULT_POST_COMMAND DEFAULT_PRE_COMMAND DEFAULT_PROGRESS \
         DEFAULT_RETENTION_DAILY DEFAULT_RETENTION_HOURLY DEFAULT_RETENTION_LAST DEFAULT_RETENTION_MONTHLY DEFAULT_RETENTION_WEEKLY DEFAULT_RETENTION_WITHIN DEFAULT_RETENTION_YEARLY \
         DEFAULT_S3_BUCKET DEFAULT_S3_CERT_CA_FILE DEFAULT_S3_CERT_SKIP_VERIFY DEFAULT_S3_HOST DEFAULT_S3_KEY_ID DEFAULT_S3_KEY_SECRET DEFAULT_S3_PATH DEFAULT_S3_PROTOCOL DEFAULT_S3_REGION \
@@ -181,6 +191,10 @@ dbbackup_generate_configuration() {
     d_dir_mode="${DEFAULT_FILESYSTEM_PATH_PERMISSION}"
     d_user="${DBBACKUP_USER}"
     d_group="${DBBACKUP_GROUP}"
+    if [ -n "${DEFAULT_NOTIFICATIONS}" ]; then
+        export DBB_V="${DEFAULT_NOTIFICATIONS}"
+        yq -i '.defaults.notifications = strenv(DBB_V)' "${CONFIG_FILE_PATH}"
+    fi
     if [ -n "${DEFAULT_LOG_EVENTS}" ]; then
         DBB_V="$(_dbbackup_tyone "${DEFAULT_LOG_EVENTS}")"
         yq -i '.defaults.log.events = (strenv(DBB_V) == "true")' "${CONFIG_FILE_PATH}"
@@ -861,6 +875,7 @@ dbbackup_generate_configuration() {
         local log_level="$(_dbbackup_getv "${inst}" LOG_LEVEL "${DEFAULT_LOG_LEVEL}")"
         local log_events="$(_dbbackup_getv "${inst}" LOG_EVENTS "")"
         local log_progress="$(_dbbackup_getv "${inst}" LOG_PROGRESS "")"
+        local notifications="$(_dbbackup_getv "${inst}" NOTIFICATIONS "")"
         local size_format="$(_dbbackup_getv "${inst}" SIZE_FORMAT "")"
         encrypt="$(_dbbackup_getv "${inst}" ENCRYPT FALSE)"
         encrypt="${encrypt,,}"
@@ -1643,6 +1658,11 @@ dbbackup_generate_configuration() {
             DBB_V="$(_dbbackup_tyone "${log_progress}")"
             yq -i '.jobs[strenv(DBB_JNUM) | tonumber].log.progress = (strenv(DBB_V) == "true")' "${CONFIG_FILE_PATH}"
         fi
+        if [ -n "${notifications}" ]; then
+            export DBB_I="${DBB_JNUM}"
+            export DBB_V="${notifications}"
+            yq -i '.jobs[strenv(DBB_I) | tonumber].notifications = strenv(DBB_V)' "${CONFIG_FILE_PATH}"
+        fi
 
         # job log file only when DB##_LOG_PATH/LOG_FILE are explicitly set not inherited from the container default
         local log_path="$(printenv "DB${inst}_LOG_PATH" 2>/dev/null || true)"
@@ -1776,6 +1796,15 @@ dbbackup_generate_configuration() {
     fi
 
     _dbbackup_apply_config_includes "${CONFIG_FILE_PATH}" || exit 1
+    local notification_profile
+    while IFS= read -r notification_profile; do
+        [ -n "${notification_profile}" ] || continue
+        export DBB_V="${notification_profile}"
+        if ! yq -e '.profiles.notifications[strenv(DBB_V)] != null' "${CONFIG_FILE_PATH}" >/dev/null 2>&1; then
+            print_error "notification profile '${notification_profile}' not found"
+            exit 1
+        fi
+    done < <(yq -r '[.defaults.notifications, .jobs[]?.notifications] | map(. // "") | .[]' "${CONFIG_FILE_PATH}")
 
     set +a
 
@@ -2033,8 +2062,8 @@ _dbbackup_warn_notifications() {
                  )
     for var in "${notifs[@]}"; do
         if printenv "${var}" >/dev/null 2>&1 && [ -n "${!var}" ]; then
-            print_warn "NOTICE ${var} is set but notifications are not available in v5."
-            print_warn "   The 4.x notification features (email, matrix, mattermost, rocketchat, custom) were horribly broken and not carried over."
+            print_warn "NOTICE ${var} is set but this legacy 4.x notification variable is not supported."
+            print_warn "   Use profiles.notifications in YAML or CONFIG_INCLUDE, then select it with DEFAULT_NOTIFICATIONS or DB##_NOTIFICATIONS."
         fi
     done
 }
