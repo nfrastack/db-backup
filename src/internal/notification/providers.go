@@ -22,6 +22,7 @@ type DecisionStore interface {
 	HasSentNotification(ctx context.Context, channel, destinationKey, jobName, eventType string, since time.Time) (bool, error)
 	LastSentNotification(ctx context.Context, channel, destinationKey, jobName string, since time.Time) (string, string, bool, error)
 	CountSentNotifications(ctx context.Context, channel, destinationKey string, since time.Time) (int, error)
+	EnsureDigestState(ctx context.Context, channel, destinationKey string, nextDigestAt time.Time) error
 }
 
 var (

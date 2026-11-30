@@ -27,10 +27,10 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read execution schema version: %w", err)
 	}
-	if version > 2 {
-		return fmt.Errorf("execution schema version %d is newer than supported version 2", version)
+	if version > 3 {
+		return fmt.Errorf("execution schema version %d is newer than supported version 3", version)
 	}
-	if version == 2 {
+	if version == 3 {
 		return nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -39,12 +39,15 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	}
 	defer tx.Rollback()
 	statements := []string{}
-	if version == 1 {
-		statements = append(statements, notificationDecisionSchema(false))
-	} else {
+	if version == 0 {
 		statements = schemaStatements(false)
+	} else {
+		if version == 1 {
+			statements = append(statements, notificationDecisionSchema(false))
+		}
+		statements = append(statements, notificationDigestSchema(false), notificationDigestStateSchema(false))
 	}
-	statements = append(statements, "PRAGMA user_version = 2")
+	statements = append(statements, "PRAGMA user_version = 3")
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate execution schema: %w", err)
@@ -109,6 +112,32 @@ func notificationDecisionSchema(postgres bool) string {
 		occurred_at_ns BIGINT NOT NULL,
 		UNIQUE (event_id, channel, destination_key)
 	)`, identity)
+}
+
+func notificationDigestSchema(postgres bool) string {
+	identity := "INTEGER PRIMARY KEY AUTOINCREMENT"
+	if postgres {
+		identity = "BIGSERIAL PRIMARY KEY"
+	}
+	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS notification_digest_items (
+		id %s,
+		event_id BIGINT NOT NULL REFERENCES notification_events (id) ON DELETE CASCADE,
+		channel TEXT NOT NULL,
+		destination_key TEXT NOT NULL DEFAULT '',
+		created_at_ns BIGINT NOT NULL,
+		digest_event_id BIGINT REFERENCES notification_events (id) ON DELETE SET NULL,
+		UNIQUE (event_id, channel, destination_key)
+	)`, identity)
+}
+
+func notificationDigestStateSchema(postgres bool) string {
+	return `CREATE TABLE IF NOT EXISTS notification_digest_state (
+		channel TEXT NOT NULL,
+		destination_key TEXT NOT NULL DEFAULT '',
+		next_digest_at_ns BIGINT NOT NULL,
+		last_digest_at_ns BIGINT,
+		PRIMARY KEY (channel, destination_key)
+	)`
 }
 
 func schemaStatements(postgres bool) []string {
@@ -266,7 +295,10 @@ func schemaStatements(postgres bool) []string {
 		`CREATE INDEX notification_outbox_due_idx ON notification_outbox (status, next_attempt_at_ns)`,
 		`CREATE INDEX notification_attempts_outbox_idx ON notification_attempts (outbox_id, attempt)`,
 		notificationDecisionSchema(postgres),
+		notificationDigestSchema(postgres),
+		notificationDigestStateSchema(postgres),
 		`CREATE INDEX notification_decisions_event_idx ON notification_decisions (event_id)`,
+		`CREATE INDEX notification_digest_pending_idx ON notification_digest_items (channel, destination_key, digest_event_id, created_at_ns)`,
 		`CREATE INDEX tool_events_type_time_idx ON tool_events (type, occurred_at_ns DESC)`,
 	}
 }

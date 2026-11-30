@@ -23,6 +23,7 @@
        - notification deduplication (supporter)
        - notification cooldowns (supporter)
        - notification rate limits (supporter)
+       - notification digest scheduling (supporter)
        - bump usage stats schema to version 6
 
 ## 5.2.0dev

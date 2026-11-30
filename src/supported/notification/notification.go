@@ -75,6 +75,9 @@ func validateNotifications(profile *config.NotificationConfig) error {
 		if _, _, err := decodeRateLimit(cfg); err != nil {
 			return fmt.Errorf("notification destination %q: %w", name, err)
 		}
+		if _, _, _, err := decodeDigest(cfg); err != nil {
+			return fmt.Errorf("notification destination %q: %w", name, err)
+		}
 	}
 	return nil
 }
@@ -165,6 +168,20 @@ func supporterDestinations(ctx context.Context, profile *config.NotificationConf
 			destinations = append(destinations, journal.NotificationDestination{
 				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
 				Suppressed: true, Reason: "rate_limit",
+			})
+			continue
+		}
+		_, interval, digestConfigured, err := decodeDigest(profile.Destinations[name])
+		if err != nil {
+			return nil, fmt.Errorf("notification destination %q: %w", name, err)
+		}
+		if digestConfigured && digestEligible(event) {
+			now := time.Now().UTC()
+			if err := store.EnsureDigestState(ctx, providerType, name, now.Add(interval)); err != nil {
+				return nil, fmt.Errorf("notification destination %q: %w", name, err)
+			}
+			destinations = append(destinations, journal.NotificationDestination{
+				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name, Digest: true,
 			})
 			continue
 		}

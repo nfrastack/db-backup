@@ -93,7 +93,7 @@ func cmdScheduler(args []string) int {
 		workerDone := make(chan struct{})
 		go func() {
 			defer close(workerDone)
-			notification.Run(ctx, globalJournalConfig, notificationProfileResolver(cfg), 30*time.Second)
+			notification.Run(ctx, globalJournalConfig, notificationProfileResolver(cfg), 30*time.Second, notificationDestinationResolver(cfg))
 		}()
 		defer func() {
 			cancel()
@@ -169,6 +169,24 @@ func notificationProfileResolver(cfg *config.Config) notification.ProfileResolve
 		for _, job := range cfg.Jobs {
 			if job.Name == jobName {
 				return job.NotificationCfg
+			}
+		}
+		return nil
+	}
+}
+
+func notificationDestinationResolver(cfg *config.Config) notification.DestinationResolver {
+	return func(channel, destinationKey string) *config.NotificationConfig {
+		for _, job := range cfg.Jobs {
+			profile := job.NotificationCfg
+			if profile == nil {
+				continue
+			}
+			if destination, exists := profile.Destinations[destinationKey]; exists {
+				providerType, _ := destination["type"].(string)
+				if providerType == channel {
+					return profile
+				}
 			}
 		}
 		return nil

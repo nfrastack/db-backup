@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -163,6 +164,7 @@ type NotificationDestination struct {
 	DedupeKey  string
 	Suppressed bool
 	Reason     string
+	Digest     bool
 }
 
 type Notification struct {
@@ -203,6 +205,23 @@ type NotificationHistoryEntry struct {
 	Attempts []NotificationAttemptRecord
 	Decision string
 	Reason   string
+}
+
+type DigestBatch struct {
+	Channel        string
+	DestinationKey string
+	NextDigestAt   time.Time
+	Oldest         time.Time
+	Count          int
+}
+
+type digestItem struct {
+	id          int64
+	jobName     string
+	eventType   string
+	status      string
+	taskName    string
+	payloadJSON string
 }
 
 type Store struct {
@@ -952,6 +971,10 @@ func (s *Store) EnqueueNotification(ctx context.Context, event NotificationEvent
 			decision = "suppressed"
 			reason = destination.Reason
 		}
+		if destination.Digest {
+			decision = "suppressed"
+			reason = "digest_pending"
+		}
 		_, err := tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_decisions
 			(event_id, channel, destination_key, decision, reason, occurred_at_ns)
 			VALUES (?, ?, ?, ?, ?, ?)
@@ -959,6 +982,17 @@ func (s *Store) EnqueueNotification(ctx context.Context, event NotificationEvent
 			eventID, destination.Channel, destination.Key, decision, reason, now.UnixNano())
 		if err != nil {
 			return fmt.Errorf("record notification decision: %w", err)
+		}
+		if destination.Digest {
+			_, err := tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_digest_items
+				(event_id, channel, destination_key, created_at_ns)
+				VALUES (?, ?, ?, ?)
+				ON CONFLICT (event_id, channel, destination_key) DO NOTHING`),
+				eventID, destination.Channel, destination.Key, now.UnixNano())
+			if err != nil {
+				return fmt.Errorf("record notification digest item: %w", err)
+			}
+			continue
 		}
 		if destination.Suppressed {
 			continue
@@ -1139,6 +1173,165 @@ func (s *Store) HasSentNotification(ctx context.Context, channel, destinationKey
 		return false, fmt.Errorf("query sent notification history: %w", err)
 	}
 	return count > 0, nil
+}
+
+func (s *Store) EnsureDigestState(ctx context.Context, channel, destinationKey string, nextDigestAt time.Time) error {
+	_, err := s.exec(ctx, `INSERT INTO notification_digest_state
+		(channel, destination_key, next_digest_at_ns)
+		VALUES (?, ?, ?)
+		ON CONFLICT (channel, destination_key) DO NOTHING`,
+		channel, destinationKey, nextDigestAt.UTC().UnixNano())
+	if err != nil {
+		return fmt.Errorf("initialize notification digest state: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UpdateDigestState(ctx context.Context, channel, destinationKey string, lastDigestAt, nextDigestAt time.Time) error {
+	_, err := s.exec(ctx, `UPDATE notification_digest_state
+		SET last_digest_at_ns = ?, next_digest_at_ns = ?
+		WHERE channel = ? AND destination_key = ?`,
+		lastDigestAt.UTC().UnixNano(), nextDigestAt.UTC().UnixNano(), channel, destinationKey)
+	if err != nil {
+		return fmt.Errorf("update notification digest state: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) DueDigestBatches(ctx context.Context, now time.Time, limit int) ([]DigestBatch, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.query(ctx, `SELECT s.channel, s.destination_key, s.next_digest_at_ns, MIN(i.created_at_ns), COUNT(*)
+		FROM notification_digest_state s
+		JOIN notification_digest_items i ON i.channel = s.channel AND i.destination_key = s.destination_key AND i.digest_event_id IS NULL
+		WHERE s.next_digest_at_ns <= ?
+		GROUP BY s.channel, s.destination_key
+		ORDER BY s.next_digest_at_ns LIMIT ?`, now.UTC().UnixNano(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list due notification digests: %w", err)
+	}
+	defer rows.Close()
+	var batches []DigestBatch
+	for rows.Next() {
+		var batch DigestBatch
+		var nextDigestAt, oldest int64
+		if err := rows.Scan(&batch.Channel, &batch.DestinationKey, &nextDigestAt, &oldest, &batch.Count); err != nil {
+			return nil, fmt.Errorf("scan due notification digest: %w", err)
+		}
+		batch.NextDigestAt = time.Unix(0, nextDigestAt).UTC()
+		batch.Oldest = time.Unix(0, oldest).UTC()
+		batches = append(batches, batch)
+	}
+	return batches, rows.Err()
+}
+
+func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey string, now time.Time) (string, int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", 0, fmt.Errorf("begin notification digest batch: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, rebind(s.dialect, `SELECT i.id, e.job_name, e.event_type, e.status, e.task_name, e.payload_json
+		FROM notification_digest_items i
+		JOIN notification_events e ON e.id = i.event_id
+		WHERE i.channel = ? AND i.destination_key = ? AND i.digest_event_id IS NULL
+		ORDER BY i.id`), channel, destinationKey)
+	if err != nil {
+		return "", 0, fmt.Errorf("read notification digest items: %w", err)
+	}
+	var items []digestItem
+	for rows.Next() {
+		var item digestItem
+		if err := rows.Scan(&item.id, &item.jobName, &item.eventType, &item.status, &item.taskName, &item.payloadJSON); err != nil {
+			rows.Close()
+			return "", 0, fmt.Errorf("scan notification digest item: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return "", 0, err
+	}
+	if len(items) == 0 {
+		return "", 0, nil
+	}
+	now = now.UTC()
+	eventKey := "digest:" + strconv.FormatInt(items[0].id, 10)
+	payload, err := json.Marshal(map[string]any{"message": digestSummary(items)})
+	if err != nil {
+		return "", 0, fmt.Errorf("encode notification digest: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_events
+		(event_key, event_type, severity, job_name, status, payload_json, occurred_at_ns, created_at_ns)
+		VALUES (?, 'notification.digest', 'info', 'notification-digest', 'digest', ?, ?, ?)
+		ON CONFLICT (event_key) DO NOTHING`), eventKey, string(payload), now.UnixNano(), now.UnixNano())
+	if err != nil {
+		return "", 0, fmt.Errorf("record notification digest event: %w", err)
+	}
+	var eventID int64
+	if err := tx.QueryRowContext(ctx, rebind(s.dialect, `SELECT id FROM notification_events WHERE event_key = ?`), eventKey).Scan(&eventID); err != nil {
+		return "", 0, fmt.Errorf("read notification digest event: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_decisions
+		(event_id, channel, destination_key, decision, reason, occurred_at_ns)
+		VALUES (?, ?, ?, 'selected', '', ?)
+		ON CONFLICT (event_id, channel, destination_key) DO NOTHING`), eventID, channel, destinationKey, now.UnixNano())
+	if err != nil {
+		return "", 0, fmt.Errorf("record notification digest decision: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_outbox
+		(event_id, channel, destination_key, status, attempt_count, next_attempt_at_ns, dedupe_key, created_at_ns)
+		VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)
+		ON CONFLICT (event_id, channel, destination_key, dedupe_key) DO NOTHING`),
+		eventID, channel, destinationKey, now.UnixNano(), eventKey+":"+destinationKey, now.UnixNano())
+	if err != nil {
+		return "", 0, fmt.Errorf("enqueue notification digest: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_decisions
+		SET reason = 'digested'
+		WHERE channel = ? AND destination_key = ?
+		AND event_id IN (SELECT event_id FROM notification_digest_items WHERE channel = ? AND destination_key = ? AND digest_event_id IS NULL)`),
+		channel, destinationKey, channel, destinationKey)
+	if err != nil {
+		return "", 0, fmt.Errorf("update notification digest decisions: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_digest_items
+		SET digest_event_id = ? WHERE channel = ? AND destination_key = ? AND digest_event_id IS NULL`),
+		eventID, channel, destinationKey)
+	if err != nil {
+		return "", 0, fmt.Errorf("close notification digest batch: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", 0, fmt.Errorf("commit notification digest batch: %w", err)
+	}
+	return eventKey, len(items), nil
+}
+
+func digestSummary(items []digestItem) string {
+	lines := make([]string, 0, len(items))
+	for _, item := range items {
+		line := item.jobName + " " + item.status
+		if item.taskName != "" {
+			line += " (" + item.taskName + ")"
+		}
+		var payload struct {
+			Category string `json:"category"`
+			Message  string `json:"message"`
+		}
+		if json.Unmarshal([]byte(item.payloadJSON), &payload) == nil {
+			if payload.Message != "" {
+				line += ": " + payload.Message
+			} else if payload.Category != "" {
+				line += ": " + payload.Category
+			}
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (s *Store) CountSentNotifications(ctx context.Context, channel, destinationKey string, since time.Time) (int, error) {
