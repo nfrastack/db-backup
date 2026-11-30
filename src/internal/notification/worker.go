@@ -42,33 +42,43 @@ func Drain(ctx context.Context, journalCfg journal.Config, resolver ProfileResol
 	if recovered > 0 {
 		log.Warn("notifications", "worker recovered interrupted deliveries", "count", recovered)
 	}
+	due, err := store.DueNotifications(ctx, time.Now(), limit)
+	if err != nil {
+		return 0, err
+	}
 	delivered := 0
 	var deliveryErrors []error
-	for _, channel := range []string{"webhook", "smtp"} {
-		due, err := store.DueNotificationsForChannel(ctx, time.Now(), limit, channel)
-		if err != nil {
-			deliveryErrors = append(deliveryErrors, err)
+	for _, item := range due {
+		profile := resolver(item.JobName)
+		if profile == nil {
 			continue
 		}
-		for _, item := range due {
-			profile := resolver(item.JobName)
-			if profile == nil {
-				continue
-			}
-			var deliveryErr error
-			if channel == "webhook" && profile.Webhook != nil {
+		var deliveryErr error
+		handled := true
+		switch item.Channel {
+		case "webhook":
+			if profile.Webhook != nil {
 				deliveryErr = deliverWebhook(ctx, store, profile, item)
-			} else if channel == "smtp" && profile.SMTP != nil {
+			} else {
+				handled = false
+			}
+		case "smtp":
+			if profile.SMTP != nil {
 				deliveryErr = deliverSMTP(ctx, store, profile, item)
 			} else {
-				continue
+				handled = false
 			}
-			if deliveryErr != nil {
-				deliveryErrors = append(deliveryErrors, deliveryErr)
-				continue
-			}
-			delivered++
+		default:
+			deliveryErr = deliverProvider(ctx, store, profile, item)
 		}
+		if !handled {
+			continue
+		}
+		if deliveryErr != nil {
+			deliveryErrors = append(deliveryErrors, deliveryErr)
+			continue
+		}
+		delivered++
 	}
 	return delivered, errors.Join(deliveryErrors...)
 }

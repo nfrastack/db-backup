@@ -4,6 +4,7 @@
      - add notifications
        - add webhook support
        - add smtp support
+       - add supporter notification provider registry and named destinations
 
 ## 5.2.0dev
 

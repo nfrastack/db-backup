@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: © 2026 Nfrastack <code@nfrastack.com>
+// SPDX-License-Identifier: LicenseRef-NSLv1
+//
+// This file is part of the Supported (Supporter) edition of db-backup and is
+// licensed under the Nfrastack Supporter License v1 (NSLv1).
+// It is excluded from the Community build. !community.
+
+//go:build !community
+
+package notification
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/nfrastack/db-backup/internal/config"
+	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
+	core "github.com/nfrastack/db-backup/internal/notification"
+)
+
+func init() {
+	config.SupporterValidateNotifications = validateNotifications
+	core.SupporterDestinations = supporterDestinations
+}
+
+func validateNotifications(profile *config.NotificationConfig) error {
+	if profile == nil || len(profile.Destinations) == 0 {
+		return nil
+	}
+	for name, cfg := range profile.Destinations {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("notification destination name is required")
+		}
+		providerType, err := destinationType(cfg)
+		if err != nil {
+			return fmt.Errorf("notification destination %q: %w", name, err)
+		}
+		if !core.ProviderExists(providerType) {
+			return fmt.Errorf("notification destination %q: unknown provider %q", name, providerType)
+		}
+	}
+	return nil
+}
+
+func supporterDestinations(profile *config.NotificationConfig, eventKey string) ([]journal.NotificationDestination, error) {
+	if profile == nil || len(profile.Destinations) == 0 {
+		return nil, nil
+	}
+	if err := license.AllowNotifications(); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(profile.Destinations))
+	for name := range profile.Destinations {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	destinations := make([]journal.NotificationDestination, 0, len(names))
+	for _, name := range names {
+		providerType, err := destinationType(profile.Destinations[name])
+		if err != nil {
+			return nil, fmt.Errorf("notification destination %q: %w", name, err)
+		}
+		if !core.ProviderExists(providerType) {
+			return nil, fmt.Errorf("notification destination %q: unknown provider %q", name, providerType)
+		}
+		destinations = append(destinations, journal.NotificationDestination{
+			Channel: providerType, Key: name, DedupeKey: eventKey + ":" + name,
+		})
+	}
+	return destinations, nil
+}
+
+func destinationType(cfg map[string]any) (string, error) {
+	value, ok := cfg["type"].(string)
+	if !ok || strings.TrimSpace(value) == "" {
+		return "", fmt.Errorf("provider type is required")
+	}
+	return strings.ToLower(strings.TrimSpace(value)), nil
+}

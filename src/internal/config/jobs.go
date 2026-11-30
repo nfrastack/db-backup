@@ -128,10 +128,15 @@ type JobConfig struct {
 }
 
 type NotificationConfig struct {
-	Events   []string                    `yaml:"events"`
-	Webhook  *WebhookConfig              `yaml:"webhook,omitempty"`
-	SMTP     *SMTPConfig                 `yaml:"smtp,omitempty"`
-	Delivery *NotificationDeliveryConfig `yaml:"delivery,omitempty"`
+	Events       []string                    `yaml:"events"`
+	Webhook      *WebhookConfig              `yaml:"webhook,omitempty"`
+	SMTP         *SMTPConfig                 `yaml:"smtp,omitempty"`
+	Destinations map[string]map[string]any   `yaml:"destinations,omitempty"`
+	Delivery     *NotificationDeliveryConfig `yaml:"delivery,omitempty"`
+}
+
+func (c *NotificationConfig) Validate() error {
+	return SupporterValidateNotifications(c)
 }
 
 type NotificationDeliveryConfig struct {

@@ -98,6 +98,16 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 	if profile.SMTP != nil {
 		destinations = append(destinations, journal.NotificationDestination{Channel: "smtp", Key: "smtp", DedupeKey: event.Key + ":smtp"})
 	}
+	if len(profile.Destinations) > 0 {
+		if SupporterDestinations == nil {
+			return errors.New("notification destinations require Supporter")
+		}
+		extra, err := SupporterDestinations(profile, event.Key)
+		if err != nil {
+			return err
+		}
+		destinations = append(destinations, extra...)
+	}
 	if len(destinations) == 0 {
 		return nil
 	}
@@ -120,32 +130,26 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 	}
 	log.Debug("notifications", "event enqueued", "event_key", event.Key, "event_type", event.Type, "destinations", len(destinations))
 	var immediateErrors []error
-	for _, channel := range []string{"webhook", "smtp"} {
-		if channel == "webhook" && profile.Webhook == nil {
-			continue
-		}
-		if channel == "smtp" && profile.SMTP == nil {
-			continue
-		}
-		due, err := store.DueNotificationsForChannel(ctx, time.Now().Add(time.Second), 1000, channel)
-		if err != nil {
-			immediateErrors = append(immediateErrors, err)
-			continue
-		}
+	due, err := store.DueNotifications(ctx, time.Now().Add(time.Second), 1000)
+	if err != nil {
+		immediateErrors = append(immediateErrors, err)
+	} else {
 		for _, item := range due {
-			if item.EventKey != event.Key || item.Channel != channel {
+			if item.EventKey != event.Key {
 				continue
 			}
 			var deliveryErr error
-			if channel == "webhook" {
+			switch item.Channel {
+			case "webhook":
 				deliveryErr = deliverWebhook(ctx, store, profile, item)
-			} else {
+			case "smtp":
 				deliveryErr = deliverSMTP(ctx, store, profile, item)
+			default:
+				deliveryErr = deliverProvider(ctx, store, profile, item)
 			}
 			if deliveryErr != nil {
 				immediateErrors = append(immediateErrors, deliveryErr)
 			}
-			break
 		}
 	}
 	return errors.Join(immediateErrors...)
@@ -160,6 +164,16 @@ func deliverWebhook(ctx context.Context, store *journal.Store, profile *config.N
 func deliverSMTP(ctx context.Context, store *journal.Store, profile *config.NotificationConfig, item journal.Notification) error {
 	return deliver(ctx, store, profile, item, "smtp", func() error {
 		return SendSMTP(ctx, profile.SMTP, item)
+	})
+}
+
+func deliverProvider(ctx context.Context, store *journal.Store, profile *config.NotificationConfig, item journal.Notification) error {
+	return deliver(ctx, store, profile, item, item.Channel, func() error {
+		cfg, exists := profile.Destinations[item.DestinationKey]
+		if !exists {
+			return fmt.Errorf("notification destination %q is not configured", item.DestinationKey)
+		}
+		return sendProvider(ctx, item.Channel, cfg, item)
 	})
 }
 

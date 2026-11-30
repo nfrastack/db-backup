@@ -46,6 +46,13 @@ type Config struct {
 
 var SupporterResolveRestore = func(c *Config, r *RestoreConfig) error { return nil }
 
+var SupporterValidateNotifications = func(c *NotificationConfig) error {
+	if c != nil && len(c.Destinations) > 0 {
+		return fmt.Errorf("notification destinations require Supporter")
+	}
+	return nil
+}
+
 type ProfilesConfig struct {
 	Connections   map[string]ConnConfig         `yaml:"connections,omitempty"`
 	Databases     map[string]DbProfile          `yaml:"databases,omitempty"`
@@ -300,6 +307,12 @@ func LoadConfig(paths ...string) (*Config, error) {
 	}
 
 	cfg.mergeProfiles()
+
+	for name, profile := range cfg.NotificationProfiles {
+		if err := profile.Validate(); err != nil {
+			return nil, fmt.Errorf("notification profile %q: %w", name, err)
+		}
+	}
 
 	if cfg.Stats != nil && cfg.Stats.DumpRetention != "" {
 		if _, err := ParseRetention(cfg.Stats.DumpRetention); err != nil {
