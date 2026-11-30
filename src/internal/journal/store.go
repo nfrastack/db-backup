@@ -168,6 +168,7 @@ type Notification struct {
 	EventID        int64
 	EventKey       string
 	RunID          string
+	OccurredAt     time.Time
 	Type           string
 	Severity       string
 	JobName        string
@@ -947,7 +948,7 @@ func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) 
 		limit = 100
 	}
 	rows, err := s.query(ctx, `SELECT
-		o.id, o.event_id, e.event_key, e.run_id, e.event_type, e.severity, e.job_name, e.engine, e.status,
+		o.id, o.event_id, e.event_key, e.run_id, e.occurred_at_ns, e.event_type, e.severity, e.job_name, e.engine, e.status,
 		e.task_id, e.task_seq, e.task_kind, e.task_name, e.payload_json,
 		o.channel, o.destination_key, o.dedupe_key, o.attempt_count, o.next_attempt_at_ns, o.last_error
 		FROM notification_outbox o JOIN notification_events e ON e.id = o.event_id
@@ -961,9 +962,9 @@ func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) 
 	for rows.Next() {
 		var notification Notification
 		var runID sql.NullString
-		var nextAttemptAt int64
+		var occurredAt, nextAttemptAt int64
 		if err := rows.Scan(
-			&notification.ID, &notification.EventID, &notification.EventKey, &runID, &notification.Type,
+			&notification.ID, &notification.EventID, &notification.EventKey, &runID, &occurredAt, &notification.Type,
 			&notification.Severity, &notification.JobName, &notification.Engine, &notification.Status,
 			&notification.TaskID, &notification.TaskSeq, &notification.TaskKind, &notification.TaskName,
 			&notification.PayloadJSON, &notification.Channel, &notification.DestinationKey,
@@ -972,6 +973,7 @@ func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) 
 			return nil, fmt.Errorf("scan notification: %w", err)
 		}
 		notification.RunID = runID.String
+		notification.OccurredAt = time.Unix(0, occurredAt).UTC()
 		notification.NextAttemptAt = time.Unix(0, nextAttemptAt).UTC()
 		notifications = append(notifications, notification)
 	}
@@ -979,15 +981,29 @@ func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) 
 }
 
 func (s *Store) StartNotificationAttempt(ctx context.Context, notificationID int64) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin notification attempt: %w", err)
+	}
+	defer tx.Rollback()
 	var attempt int
-	err := s.queryRow(ctx, `UPDATE notification_outbox
+	err = tx.QueryRowContext(ctx, rebind(s.dialect, `UPDATE notification_outbox
 		SET status = 'sending', attempt_count = attempt_count + 1
-		WHERE id = ? AND status IN ('queued', 'failed') RETURNING attempt_count`, notificationID).Scan(&attempt)
+		WHERE id = ? AND status IN ('queued', 'failed') RETURNING attempt_count`), notificationID).Scan(&attempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrRunState
 	}
 	if err != nil {
 		return 0, fmt.Errorf("start notification attempt: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_attempts
+		(outbox_id, attempt, status, error_message, duration_ms, occurred_at_ns)
+		VALUES (?, ?, 'sending', '', 0, ?)`), notificationID, attempt, time.Now().UTC().UnixNano())
+	if err != nil {
+		return 0, fmt.Errorf("record notification attempt start: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit notification attempt start: %w", err)
 	}
 	return attempt, nil
 }
@@ -1016,10 +1032,10 @@ func (s *Store) FinishNotificationAttempt(ctx context.Context, notificationID in
 	if err != nil {
 		return fmt.Errorf("finish notification attempt: %w", err)
 	}
-	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_attempts
-		(outbox_id, attempt, status, error_message, duration_ms, occurred_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?)`),
-		notificationID, attempt, status, message, duration.Milliseconds(), now.UnixNano())
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_attempts
+		SET status = ?, error_message = ?, duration_ms = ?, occurred_at_ns = ?
+		WHERE outbox_id = ? AND attempt = ?`),
+		status, message, duration.Milliseconds(), now.UnixNano(), notificationID, attempt)
 	if err != nil {
 		return fmt.Errorf("record notification attempt: %w", err)
 	}
@@ -1027,6 +1043,68 @@ func (s *Store) FinishNotificationAttempt(ctx context.Context, notificationID in
 		return fmt.Errorf("commit finish notification attempt: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) RecoverStaleNotifications(ctx context.Context, staleBefore time.Time, maxAttempts int) (int, error) {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	rows, err := s.query(ctx, `SELECT o.id, o.attempt_count
+		FROM notification_outbox o
+		LEFT JOIN notification_attempts a ON a.outbox_id = o.id AND a.attempt = o.attempt_count
+		WHERE o.status = 'sending' AND (a.occurred_at_ns IS NULL OR a.occurred_at_ns <= ?)`, staleBefore.UTC().UnixNano())
+	if err != nil {
+		return 0, fmt.Errorf("list stale notifications: %w", err)
+	}
+	type staleNotification struct {
+		id      int64
+		attempt int
+	}
+	var stale []staleNotification
+	for rows.Next() {
+		var item staleNotification
+		if err := rows.Scan(&item.id, &item.attempt); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan stale notification: %w", err)
+		}
+		stale = append(stale, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin stale notification recovery: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	const message = "delivery interrupted before completion"
+	for _, item := range stale {
+		status := "failed"
+		nextAttemptAt := now.UnixNano()
+		if item.attempt >= maxAttempts {
+			status = "dead"
+			nextAttemptAt = 0
+		}
+		if _, err := tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_outbox
+			SET status = ?, last_error = ?, next_attempt_at_ns = ? WHERE id = ? AND status = 'sending'`),
+			status, message, nextAttemptAt, item.id); err != nil {
+			return 0, fmt.Errorf("recover stale notification: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_attempts
+			SET status = 'interrupted', error_message = ?, occurred_at_ns = ?
+			WHERE outbox_id = ? AND attempt = ?`), message, now.UnixNano(), item.id, item.attempt); err != nil {
+			return 0, fmt.Errorf("record interrupted notification attempt: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit stale notification recovery: %w", err)
+	}
+	return len(stale), nil
 }
 
 type scanner interface {

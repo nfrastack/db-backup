@@ -33,27 +33,29 @@ type Config struct {
 	CheckNewVersion *CheckNewVersionConfig `yaml:"check_new_version,omitempty"`
 	TempDir         string                 `yaml:"temp_dir,omitempty"`
 
-	Connections         map[string]ConnConfig        `yaml:"-"`
-	Databases           map[string]DbProfile         `yaml:"-"`
-	StorageProfiles     map[string]StorageConfig     `yaml:"-"`
-	BackupProfiles      map[string]BackupProfile     `yaml:"-"`
-	MaintenanceProfiles map[string]MaintenanceConfig `yaml:"-"`
-	EncryptionProfiles  map[string]EncryptionConfig  `yaml:"-"`
-	ArchiveProfiles     map[string]ArchiveConfig     `yaml:"-"`
-	RestoreProfiles     map[string]RestoreConfig     `yaml:"-"`
+	Connections          map[string]ConnConfig         `yaml:"-"`
+	Databases            map[string]DbProfile          `yaml:"-"`
+	StorageProfiles      map[string]StorageConfig      `yaml:"-"`
+	BackupProfiles       map[string]BackupProfile      `yaml:"-"`
+	MaintenanceProfiles  map[string]MaintenanceConfig  `yaml:"-"`
+	EncryptionProfiles   map[string]EncryptionConfig   `yaml:"-"`
+	ArchiveProfiles      map[string]ArchiveConfig      `yaml:"-"`
+	NotificationProfiles map[string]NotificationConfig `yaml:"-"`
+	RestoreProfiles      map[string]RestoreConfig      `yaml:"-"`
 }
 
 var SupporterResolveRestore = func(c *Config, r *RestoreConfig) error { return nil }
 
 type ProfilesConfig struct {
-	Connections map[string]ConnConfig        `yaml:"connections,omitempty"`
-	Databases   map[string]DbProfile         `yaml:"databases,omitempty"`
-	Backup      map[string]BackupProfile     `yaml:"backup,omitempty"`
-	Storage     map[string]StorageConfig     `yaml:"storage,omitempty"`
-	Encryption  map[string]EncryptionConfig  `yaml:"encryption,omitempty"`
-	Maintenance map[string]MaintenanceConfig `yaml:"maintenance,omitempty"`
-	Archive     map[string]ArchiveConfig     `yaml:"archive,omitempty"`
-	Restore     map[string]RestoreConfig     `yaml:"restore,omitempty"`
+	Connections   map[string]ConnConfig         `yaml:"connections,omitempty"`
+	Databases     map[string]DbProfile          `yaml:"databases,omitempty"`
+	Backup        map[string]BackupProfile      `yaml:"backup,omitempty"`
+	Storage       map[string]StorageConfig      `yaml:"storage,omitempty"`
+	Encryption    map[string]EncryptionConfig   `yaml:"encryption,omitempty"`
+	Maintenance   map[string]MaintenanceConfig  `yaml:"maintenance,omitempty"`
+	Archive       map[string]ArchiveConfig      `yaml:"archive,omitempty"`
+	Notifications map[string]NotificationConfig `yaml:"notifications,omitempty"`
+	Restore       map[string]RestoreConfig      `yaml:"restore,omitempty"`
 }
 
 type LogConfig struct {
@@ -182,19 +184,20 @@ type JobLogConfig struct {
 }
 
 type DefaultsConfig struct {
-	Backup       *BackupConfig       `yaml:"backup"`
-	Compression  *CompressionConfig  `yaml:"compression"`
-	Checksum     string              `yaml:"checksum"`
-	Storage      *StorageConfig      `yaml:"storage"`
-	TLS          *TLSConfig          `yaml:"tls"`
-	Retention    *RetentionConfig    `yaml:"retention"`
-	Archive      *ArchiveConfig      `yaml:"archive"`
-	Hooks        *HooksConfig        `yaml:"hooks"`
-	Connectivity *ConnectivityConfig `yaml:"connectivity,omitempty"`
-	Progress     *bool               `yaml:"progress,omitempty"`
-	Log          *JobLogConfig       `yaml:"log,omitempty"`
-	LogEvents    *bool               `yaml:"log_events,omitempty"`
-	LogProgress  *bool               `yaml:"log_progress,omitempty"`
+	Backup        *BackupConfig       `yaml:"backup"`
+	Compression   *CompressionConfig  `yaml:"compression"`
+	Checksum      string              `yaml:"checksum"`
+	Storage       *StorageConfig      `yaml:"storage"`
+	TLS           *TLSConfig          `yaml:"tls"`
+	Retention     *RetentionConfig    `yaml:"retention"`
+	Archive       *ArchiveConfig      `yaml:"archive"`
+	Notifications string              `yaml:"notifications,omitempty"`
+	Hooks         *HooksConfig        `yaml:"hooks"`
+	Connectivity  *ConnectivityConfig `yaml:"connectivity,omitempty"`
+	Progress      *bool               `yaml:"progress,omitempty"`
+	Log           *JobLogConfig       `yaml:"log,omitempty"`
+	LogEvents     *bool               `yaml:"log_events,omitempty"`
+	LogProgress   *bool               `yaml:"log_progress,omitempty"`
 }
 
 type HooksConfig struct {
@@ -698,6 +701,7 @@ func (c *Config) mergeProfiles() {
 	c.EncryptionProfiles = mergeProfileMaps(c.EncryptionProfiles, p.Encryption)
 	c.MaintenanceProfiles = mergeProfileMaps(c.MaintenanceProfiles, p.Maintenance)
 	c.ArchiveProfiles = mergeProfileMaps(c.ArchiveProfiles, p.Archive)
+	c.NotificationProfiles = mergeProfileMaps(c.NotificationProfiles, p.Notifications)
 	c.RestoreProfiles = mergeProfileMaps(c.RestoreProfiles, p.Restore)
 }
 
@@ -960,6 +964,19 @@ func (c *Config) resolveJob(job *JobConfig) {
 			job.MaintenanceCfg = &mc
 		} else {
 			fmt.Fprintf(os.Stderr, "WARN: maintenance profile %q not found\n", job.Maintenance)
+		}
+	}
+
+	notificationRef := job.Notifications
+	if notificationRef == "" && c != nil && c.Defaults != nil {
+		notificationRef = c.Defaults.Notifications
+	}
+	if notificationRef != "" && c != nil && c.NotificationProfiles != nil {
+		if prof, ok := c.NotificationProfiles[notificationRef]; ok {
+			nc := prof
+			job.NotificationCfg = &nc
+		} else {
+			fmt.Fprintf(os.Stderr, "WARN: notification profile %q not found\n", notificationRef)
 		}
 	}
 

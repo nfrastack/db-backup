@@ -90,6 +90,7 @@ type JobConfig struct {
 	TLS                  *TLSConfig          `yaml:"tls"`
 	Backup               *BackupConfig       `yaml:"backup"`
 	Maintenance          string              `yaml:"maintenance"`
+	Notifications        string              `yaml:"notifications,omitempty"`
 	Encryption           string              `yaml:"encryption"`
 	Version              int                 `yaml:"version,omitempty"`
 	InfluxMode           string              `yaml:"influx_mode,omitempty"`
@@ -120,9 +121,38 @@ type JobConfig struct {
 	EncryptionIdentity   string              `yaml:"-"`
 	EncryptionIdentities []string            `yaml:"-"`
 	MaintenanceCfg       *MaintenanceConfig  `yaml:"-"`
+	NotificationCfg      *NotificationConfig `yaml:"-"`
 	RunID                string              `yaml:"-"`
 	unsetKeys            map[string]bool
 	splitDBSet           bool
+}
+
+type NotificationConfig struct {
+	Events   []string                    `yaml:"events"`
+	Webhook  *WebhookConfig              `yaml:"webhook,omitempty"`
+	SMTP     *SMTPConfig                 `yaml:"smtp,omitempty"`
+	Delivery *NotificationDeliveryConfig `yaml:"delivery,omitempty"`
+}
+
+type NotificationDeliveryConfig struct {
+	MaxAttempts int    `yaml:"max_attempts,omitempty"`
+	StaleAfter  string `yaml:"stale_after,omitempty"`
+}
+
+type WebhookConfig struct {
+	URL    string     `yaml:"url"`
+	Secret string     `yaml:"secret,omitempty"`
+	TLS    *TLSConfig `yaml:"tls,omitempty"`
+}
+
+type SMTPConfig struct {
+	Host     string   `yaml:"host"`
+	Port     int      `yaml:"port"`
+	TLS      string   `yaml:"tls,omitempty"`
+	Username string   `yaml:"username,omitempty"`
+	Password string   `yaml:"password,omitempty"`
+	From     string   `yaml:"from"`
+	To       []string `yaml:"to"`
 }
 
 type MaintenanceConfig struct {

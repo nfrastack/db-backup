@@ -1,0 +1,282 @@
+// SPDX-FileCopyrightText: © 2026 Nfrastack <code@nfrastack.com>
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package notification
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nfrastack/db-backup/internal/config"
+	"github.com/nfrastack/db-backup/internal/database/common"
+	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/log"
+)
+
+func Allows(profile *config.NotificationConfig, eventType string) bool {
+	if profile == nil {
+		return false
+	}
+	if len(profile.Events) == 0 {
+		switch eventType {
+		case journal.EventRunStarted, journal.EventRunSucceeded, journal.EventRunFailed:
+			return true
+		default:
+			return false
+		}
+	}
+	for _, allowed := range profile.Events {
+		if allowed == eventType {
+			return true
+		}
+	}
+	return false
+}
+
+func Emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent) error {
+	if !Allows(profile, event.Type) {
+		log.Trace("notifications", "event filtered", "event_key", event.Key, "event_type", event.Type)
+		return nil
+	}
+	maxAttempts, staleAfter, err := deliveryPolicy(profile)
+	if err != nil {
+		return err
+	}
+	destinations := make([]journal.NotificationDestination, 0, 2)
+	if profile.Webhook != nil {
+		destinations = append(destinations, journal.NotificationDestination{Channel: "webhook", Key: "webhook", DedupeKey: event.Key + ":webhook"})
+	}
+	if profile.SMTP != nil {
+		destinations = append(destinations, journal.NotificationDestination{Channel: "smtp", Key: "smtp", DedupeKey: event.Key + ":smtp"})
+	}
+	if len(destinations) == 0 {
+		return nil
+	}
+	store, err := journal.OpenConfig(journalCfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if err := store.EnqueueNotification(ctx, event, destinations); err != nil {
+		log.Warn("notifications", "event enqueue failed", "event_key", event.Key, "error", err.Error())
+		return err
+	}
+	recovered, err := store.RecoverStaleNotifications(ctx, time.Now().Add(-staleAfter), maxAttempts)
+	if err != nil {
+		log.Warn("notifications", "stale delivery recovery failed", "error", err.Error())
+		return err
+	}
+	if recovered > 0 {
+		log.Warn("notifications", "recovered interrupted deliveries", "count", recovered)
+	}
+	log.Debug("notifications", "event enqueued", "event_key", event.Key, "event_type", event.Type, "destinations", len(destinations))
+	if profile.Webhook == nil {
+		return nil
+	}
+	due, err := store.DueNotifications(ctx, time.Now().Add(time.Second), 1000)
+	if err != nil {
+		return err
+	}
+	for _, item := range due {
+		if item.EventKey != event.Key || item.Channel != "webhook" {
+			continue
+		}
+		return deliverWebhook(ctx, store, profile, item)
+	}
+	return nil
+}
+
+func deliverWebhook(ctx context.Context, store *journal.Store, profile *config.NotificationConfig, item journal.Notification) error {
+	maxAttempts, _, err := deliveryPolicy(profile)
+	if err != nil {
+		return err
+	}
+	attempt, err := store.StartNotificationAttempt(ctx, item.ID)
+	if err != nil {
+		log.Warn("notifications", "delivery claim failed", "event_key", item.EventKey, "error", err.Error())
+		return err
+	}
+	started := time.Now()
+	log.Debug("notifications", "webhook delivery started", "event_key", item.EventKey, "attempt", attempt)
+	sendErr := SendWebhook(ctx, profile.Webhook, item)
+	if sendErr == nil {
+		if err := store.FinishNotificationAttempt(ctx, item.ID, attempt, "sent", "", time.Since(started), time.Time{}); err != nil {
+			log.Warn("notifications", "delivery result persistence failed", "event_key", item.EventKey, "error", err.Error())
+			return err
+		}
+		log.Debug("notifications", "webhook delivered", "event_key", item.EventKey, "attempt", attempt)
+		return nil
+	}
+	message := strings.ReplaceAll(strings.TrimSpace(sendErr.Error()), "\n", " ")
+	status := "failed"
+	nextAttemptAt := retryAt(attempt, time.Now())
+	if attempt >= maxAttempts {
+		status = "dead"
+		nextAttemptAt = time.Time{}
+	}
+	finishErr := store.FinishNotificationAttempt(ctx, item.ID, attempt, status, message, time.Since(started), nextAttemptAt)
+	if finishErr != nil {
+		log.Warn("notifications", "delivery failure persistence failed", "event_key", item.EventKey, "error", finishErr.Error())
+		return errors.Join(sendErr, finishErr)
+	}
+	log.Warn("notifications", "webhook delivery failed", "event_key", item.EventKey, "attempt", attempt, "status", status, "error", message)
+	return sendErr
+}
+
+func deliveryPolicy(profile *config.NotificationConfig) (int, time.Duration, error) {
+	maxAttempts := 10
+	staleAfter := 5 * time.Minute
+	if profile == nil || profile.Delivery == nil {
+		return maxAttempts, staleAfter, nil
+	}
+	if profile.Delivery.MaxAttempts > 0 {
+		maxAttempts = profile.Delivery.MaxAttempts
+	}
+	if profile.Delivery.StaleAfter != "" {
+		parsed, err := time.ParseDuration(profile.Delivery.StaleAfter)
+		if err != nil || parsed <= 0 {
+			return 0, 0, fmt.Errorf("notification delivery stale_after must be a positive duration")
+		}
+		staleAfter = parsed
+	}
+	return maxAttempts, staleAfter, nil
+}
+
+func retryAt(attempt int, now time.Time) time.Time {
+	if attempt < 1 {
+		attempt = 1
+	}
+	delay := 30 * time.Second
+	for i := 1; i < attempt && delay < time.Hour; i++ {
+		delay *= 2
+	}
+	if delay > time.Hour {
+		delay = time.Hour
+	}
+	jitter := time.Duration(rand.Int64N(int64(delay)/5 + 1))
+	return now.Add(delay + jitter)
+}
+
+func SendWebhook(ctx context.Context, cfg *config.WebhookConfig, item journal.Notification) error {
+	client, err := common.HTTPClient(cfgTLS(cfg), 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("build webhook TLS client: %w", err)
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			return errors.New("cross-origin webhook redirect rejected")
+		}
+		return nil
+	}
+	return sendWebhookWithClient(ctx, cfg, item, client)
+}
+
+func cfgTLS(cfg *config.WebhookConfig) *config.TLSConfig {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.TLS
+}
+
+func sendWebhookWithClient(ctx context.Context, cfg *config.WebhookConfig, item journal.Notification, client *http.Client) error {
+	if cfg == nil || cfg.URL == "" {
+		return errors.New("webhook url is required")
+	}
+	parsed, err := url.Parse(cfg.URL)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return errors.New("webhook url must use https")
+	}
+	secret := ""
+	if cfg.Secret != "" {
+		secret, err = config.ResolveSecret(cfg.Secret)
+		if err != nil {
+			return fmt.Errorf("resolve webhook secret: %w", err)
+		}
+	}
+	if secret == "" {
+		return errors.New("webhook secret is required")
+	}
+	payload := webhookPayload{
+		SchemaVersion: 1,
+		EventID:       item.EventKey,
+		Type:          item.Type,
+		OccurredAt:    item.OccurredAt,
+		Severity:      item.Severity,
+		RunID:         item.RunID,
+		JobName:       item.JobName,
+		Engine:        item.Engine,
+		Status:        item.Status,
+		TaskID:        item.TaskID,
+		TaskSeq:       item.TaskSeq,
+		TaskKind:      item.TaskKind,
+		TaskName:      item.TaskName,
+		Payload:       json.RawMessage(item.PayloadJSON),
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal webhook payload: %w", err)
+	}
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	signature := signWebhook(secret, timestamp, item.EventKey, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "db-backup-notification/1")
+	req.Header.Set("X-DBB-Event-Id", item.EventKey)
+	req.Header.Set("X-DBB-Timestamp", timestamp)
+	req.Header.Set("X-DBB-Signature", signature)
+	resp, err := client.Do(req)
+	if err != nil {
+		if urlErr, ok := err.(*url.Error); ok {
+			return errors.New(urlErr.Err.Error())
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("webhook returned %s", resp.Status)
+	}
+	return nil
+}
+
+type webhookPayload struct {
+	SchemaVersion int             `json:"schema_version"`
+	EventID       string          `json:"event_id"`
+	Type          string          `json:"type"`
+	OccurredAt    time.Time       `json:"occurred_at"`
+	Severity      string          `json:"severity"`
+	RunID         string          `json:"run_id"`
+	JobName       string          `json:"job_name"`
+	Engine        string          `json:"engine"`
+	Status        string          `json:"status"`
+	TaskID        string          `json:"task_id"`
+	TaskSeq       int             `json:"task_seq"`
+	TaskKind      string          `json:"task_kind"`
+	TaskName      string          `json:"task_name"`
+	Payload       json.RawMessage `json:"payload"`
+}
+
+func signWebhook(secret, timestamp, eventID string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte("."))
+	mac.Write([]byte(eventID))
+	mac.Write([]byte("."))
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
