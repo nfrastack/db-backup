@@ -9,6 +9,7 @@
        - add supporter gotify notification provider
        - add supporter discord notification provider
        - add supporter mattermost notification provider
+       - add supporter telegram notification provider
 
 ## 5.2.0dev
 
