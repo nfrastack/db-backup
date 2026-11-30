@@ -78,6 +78,9 @@ func validateNotifications(profile *config.NotificationConfig) error {
 		if _, _, _, err := decodeDigest(cfg); err != nil {
 			return fmt.Errorf("notification destination %q: %w", name, err)
 		}
+		if err := validateDestinationTemplate(cfg); err != nil {
+			return fmt.Errorf("notification destination %q: %w", name, err)
+		}
 	}
 	return nil
 }

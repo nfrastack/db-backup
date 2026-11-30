@@ -48,6 +48,10 @@ func (teamsProvider) Send(ctx context.Context, cfg map[string]any, item journal.
 	if title == "" {
 		title = "db-backup: " + item.JobName + " " + item.Status
 	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
 	payload := map[string]any{
 		"type": "message",
 		"attachments": []any{map[string]any{
@@ -58,7 +62,7 @@ func (teamsProvider) Send(ctx context.Context, cfg map[string]any, item journal.
 				"type":    "AdaptiveCard",
 				"version": "1.4",
 				"body": []any{map[string]any{
-					"type": "TextBlock", "text": title + "\n\n" + notificationTemplateData(item)["Text"].(string), "wrap": true,
+					"type": "TextBlock", "text": title + "\n\n" + text, "wrap": true,
 				}},
 			},
 		}},

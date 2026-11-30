@@ -64,8 +64,12 @@ func (ntfyProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	if err != nil {
 		return err
 	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
 	endpoint := strings.TrimRight(parsed.String(), "/") + "/" + url.PathEscape(decoded.Topic)
-	body := []byte(notificationTemplateData(item)["Text"].(string))
+	body := []byte(text)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err

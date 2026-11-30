@@ -59,6 +59,10 @@ func (telegramProvider) Send(ctx context.Context, cfg map[string]any, item journ
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
 		return errors.New("Telegram API URL must be an HTTPS base URL without user info or query parameters")
 	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
 	payload := struct {
 		ChatID              string `json:"chat_id"`
 		Text                string `json:"text"`
@@ -68,7 +72,7 @@ func (telegramProvider) Send(ctx context.Context, cfg map[string]any, item journ
 			IsDisabled bool `json:"is_disabled"`
 		} `json:"link_preview_options"`
 	}{
-		ChatID: decoded.ChatID, Text: truncateNotificationText(notificationTemplateData(item)["Text"].(string), 4096),
+		ChatID: decoded.ChatID, Text: truncateNotificationText(text, 4096),
 		ParseMode: decoded.ParseMode, DisableNotification: decoded.DisableNotification,
 	}
 	payload.LinkPreviewOptions.IsDisabled = true

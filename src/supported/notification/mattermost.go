@@ -46,13 +46,17 @@ func (mattermostProvider) Send(ctx context.Context, cfg map[string]any, item jou
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
 		return errors.New("Mattermost webhook URL must be HTTPS without user info")
 	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
 	payload := struct {
 		Text     string `json:"text"`
 		Username string `json:"username,omitempty"`
 		Channel  string `json:"channel,omitempty"`
 		IconURL  string `json:"icon_url,omitempty"`
 	}{
-		Text: notificationTemplateData(item)["Text"].(string), Username: decoded.Username,
+		Text: text, Username: decoded.Username,
 		Channel: decoded.Channel, IconURL: decoded.IconURL,
 	}
 	body, err := json.Marshal(payload)

@@ -64,9 +64,13 @@ func (zulipProvider) Send(ctx context.Context, cfg map[string]any, item journal.
 	if messageType == "" {
 		messageType = "stream"
 	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
 	values := url.Values{}
 	values.Set("type", messageType)
-	values.Set("content", notificationTemplateData(item)["Text"].(string))
+	values.Set("content", text)
 	switch messageType {
 	case "stream":
 		if decoded.Stream == "" || decoded.Topic == "" {

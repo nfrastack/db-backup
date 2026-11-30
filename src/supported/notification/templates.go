@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: © 2026 Nfrastack <code@nfrastack.com>
+// SPDX-License-Identifier: LicenseRef-NSLv1
+//
+// This file is part of the Supported (Supporter) edition of db-backup and is
+// licensed under the Nfrastack Supporter License v1 (NSLv1).
+// It is excluded from the Community build. !community.
+
+//go:build !community
+
+package notification
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"text/template"
+
+	"github.com/nfrastack/db-backup/internal/journal"
+)
+
+func validateDestinationTemplate(cfg map[string]any) error {
+	value, exists := cfg["template"]
+	if !exists || value == nil {
+		return nil
+	}
+	raw, ok := value.(string)
+	if !ok || raw == "" {
+		return fmt.Errorf("destination template must be a non-empty string")
+	}
+	_, err := template.New("notification").Option("missingkey=error").Funcs(template.FuncMap{
+		"json": func(value any) (string, error) {
+			data, err := json.Marshal(value)
+			return string(data), err
+		},
+	}).Parse(raw)
+	return err
+}
+
+func destinationText(cfg map[string]any, item journal.Notification) (string, error) {
+	data := notificationTemplateData(item)
+	value, exists := cfg["template"]
+	if !exists || value == nil {
+		return data["Text"].(string), nil
+	}
+	raw, ok := value.(string)
+	if !ok || raw == "" {
+		return "", fmt.Errorf("destination template must be a non-empty string")
+	}
+	messageTemplate, err := template.New("notification").Option("missingkey=error").Funcs(template.FuncMap{
+		"json": func(value any) (string, error) {
+			data, err := json.Marshal(value)
+			return string(data), err
+		},
+	}).Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("parse destination template: %w", err)
+	}
+	var rendered bytes.Buffer
+	if err := messageTemplate.Execute(&rendered, data); err != nil {
+		return "", fmt.Errorf("render destination template: %w", err)
+	}
+	return rendered.String(), nil
+}

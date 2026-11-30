@@ -75,8 +75,12 @@ func (appriseProvider) Send(ctx context.Context, cfg map[string]any, item journa
 			endpoint += "/" + url.PathEscape(key)
 		}
 	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
 	values := url.Values{}
-	values.Set("body", notificationTemplateData(item)["Text"].(string))
+	values.Set("body", text)
 	values.Set("title", title)
 	values.Set("type", notificationType)
 	client, err := newHTTPClient(&httpDestinationConfig{TLS: decoded.TLS, Timeout: decoded.Timeout})

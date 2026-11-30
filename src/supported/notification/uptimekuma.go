@@ -60,7 +60,12 @@ func (uptimeKumaProvider) Send(ctx context.Context, cfg map[string]any, item jou
 		status = "up"
 	}
 	message := decoded.Message
-	if message == "" {
+	if _, customized := cfg["template"]; customized {
+		message, err = destinationText(cfg, item)
+		if err != nil {
+			return err
+		}
+	} else if message == "" {
 		message = item.JobName + " " + item.Status
 	}
 	endpoint := strings.TrimRight(parsed.String(), "/") + "/api/push/" + url.PathEscape(pushToken)

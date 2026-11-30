@@ -44,12 +44,16 @@ func (discordProvider) Send(ctx context.Context, cfg map[string]any, item journa
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
 		return errors.New("Discord webhook URL must be HTTPS without user info")
 	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
 	payload := struct {
 		Content         string         `json:"content"`
 		Username        string         `json:"username,omitempty"`
 		AllowedMentions map[string]any `json:"allowed_mentions"`
 	}{
-		Content:         truncateNotificationText(notificationTemplateData(item)["Text"].(string), 2000),
+		Content:         truncateNotificationText(text, 2000),
 		Username:        decoded.Username,
 		AllowedMentions: map[string]any{"parse": []string{}},
 	}

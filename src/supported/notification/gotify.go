@@ -58,12 +58,16 @@ func (gotifyProvider) Send(ctx context.Context, cfg map[string]any, item journal
 	if title == "" {
 		title = "db-backup: " + item.JobName + " " + item.Status
 	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
 	payload := struct {
 		Message  string `json:"message"`
 		Title    string `json:"title"`
 		Priority int    `json:"priority"`
 	}{
-		Message: notificationTemplateData(item)["Text"].(string), Title: title, Priority: decoded.Priority,
+		Message: text, Title: title, Priority: decoded.Priority,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

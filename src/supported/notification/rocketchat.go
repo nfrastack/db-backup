@@ -46,13 +46,17 @@ func (rocketChatProvider) Send(ctx context.Context, cfg map[string]any, item jou
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
 		return errors.New("Rocket.Chat webhook URL must be HTTPS without user info")
 	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
 	payload := struct {
 		Text    string `json:"text"`
 		Name    string `json:"name,omitempty"`
 		Channel string `json:"channel,omitempty"`
 		Avatar  string `json:"avatar,omitempty"`
 	}{
-		Text: notificationTemplateData(item)["Text"].(string), Name: decoded.Username,
+		Text: text, Name: decoded.Username,
 		Channel: decoded.Channel, Avatar: decoded.IconURL,
 	}
 	body, err := json.Marshal(payload)

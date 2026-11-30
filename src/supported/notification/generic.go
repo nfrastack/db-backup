@@ -62,7 +62,13 @@ func (genericHTTPProvider) Send(ctx context.Context, cfg map[string]any, item jo
 		return fmt.Errorf("parse notification body template: %w", err)
 	}
 	var body bytes.Buffer
-	if err := bodyTemplate.Execute(&body, notificationTemplateData(item)); err != nil {
+	data := notificationTemplateData(item)
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
+	data["Text"] = text
+	if err := bodyTemplate.Execute(&body, data); err != nil {
 		return fmt.Errorf("render notification body template: %w", err)
 	}
 	client, err := newHTTPClient(decoded)
