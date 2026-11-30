@@ -84,6 +84,10 @@ func supporterDestinations(profile *config.NotificationConfig, event journal.Not
 			return nil, fmt.Errorf("notification destination %q: %w", name, err)
 		}
 		if !destinationAllows(filter, event) {
+			destinations = append(destinations, journal.NotificationDestination{
+				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+				Suppressed: true, Reason: "destination_filter",
+			})
 			continue
 		}
 		destinations = append(destinations, journal.NotificationDestination{

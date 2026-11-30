@@ -158,9 +158,11 @@ type NotificationEvent struct {
 }
 
 type NotificationDestination struct {
-	Channel   string
-	Key       string
-	DedupeKey string
+	Channel    string
+	Key        string
+	DedupeKey  string
+	Suppressed bool
+	Reason     string
 }
 
 type Notification struct {
@@ -199,6 +201,8 @@ type NotificationAttemptRecord struct {
 type NotificationHistoryEntry struct {
 	Notification
 	Attempts []NotificationAttemptRecord
+	Decision string
+	Reason   string
 }
 
 type Store struct {
@@ -942,7 +946,24 @@ func (s *Store) EnqueueNotification(ctx context.Context, event NotificationEvent
 		if destination.Channel == "" {
 			return errors.New("notification destination channel is required")
 		}
-		_, err := tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_outbox
+		decision := "selected"
+		reason := ""
+		if destination.Suppressed {
+			decision = "suppressed"
+			reason = destination.Reason
+		}
+		_, err := tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_decisions
+			(event_id, channel, destination_key, decision, reason, occurred_at_ns)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT (event_id, channel, destination_key) DO NOTHING`),
+			eventID, destination.Channel, destination.Key, decision, reason, now.UnixNano())
+		if err != nil {
+			return fmt.Errorf("record notification decision: %w", err)
+		}
+		if destination.Suppressed {
+			continue
+		}
+		_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_outbox
 			(event_id, channel, destination_key, status, attempt_count, next_attempt_at_ns, dedupe_key, created_at_ns)
 			VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)
 			ON CONFLICT (event_id, channel, destination_key, dedupe_key) DO NOTHING`),
@@ -1014,11 +1035,14 @@ func (s *Store) NotificationHistory(ctx context.Context, limit int) ([]Notificat
 		limit = 100
 	}
 	rows, err := s.query(ctx, `SELECT
-		o.id, o.event_id, e.event_key, e.run_id, e.occurred_at_ns, e.event_type, e.severity, e.job_name, e.engine, e.status,
+		d.event_id, e.event_key, e.run_id, e.occurred_at_ns, e.event_type, e.severity, e.job_name, e.engine, e.status,
 		e.task_id, e.task_seq, e.task_kind, e.task_name, e.payload_json,
-		o.channel, o.destination_key, o.dedupe_key, o.attempt_count, o.next_attempt_at_ns, o.last_error, o.status
-		FROM notification_outbox o JOIN notification_events e ON e.id = o.event_id
-		ORDER BY o.id DESC LIMIT ?`, limit)
+		d.channel, d.destination_key, d.decision, d.reason,
+		o.id, o.dedupe_key, o.attempt_count, o.next_attempt_at_ns, o.last_error, o.status
+		FROM notification_decisions d
+		JOIN notification_events e ON e.id = d.event_id
+		LEFT JOIN notification_outbox o ON o.event_id = d.event_id AND o.channel = d.channel AND o.destination_key = d.destination_key
+		ORDER BY d.id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list notification history: %w", err)
 	}
@@ -1026,20 +1050,34 @@ func (s *Store) NotificationHistory(ctx context.Context, limit int) ([]Notificat
 	for rows.Next() {
 		var item NotificationHistoryEntry
 		var runID sql.NullString
-		var occurredAt, nextAttemptAt int64
+		var occurredAt int64
+		var outboxID, attemptCount, nextAttemptAt sql.NullInt64
+		var dedupeKey, lastError, deliveryStatus sql.NullString
 		if err := rows.Scan(
-			&item.ID, &item.EventID, &item.EventKey, &runID, &occurredAt, &item.Type,
+			&item.EventID, &item.EventKey, &runID, &occurredAt, &item.Type,
 			&item.Severity, &item.JobName, &item.Engine, &item.Status,
 			&item.TaskID, &item.TaskSeq, &item.TaskKind, &item.TaskName,
-			&item.PayloadJSON, &item.Channel, &item.DestinationKey,
-			&item.DedupeKey, &item.AttemptCount, &nextAttemptAt, &item.LastError, &item.DeliveryStatus,
+			&item.PayloadJSON, &item.Channel, &item.DestinationKey, &item.Decision, &item.Reason,
+			&outboxID, &dedupeKey, &attemptCount, &nextAttemptAt, &lastError, &deliveryStatus,
 		); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan notification history: %w", err)
 		}
 		item.RunID = runID.String
 		item.OccurredAt = time.Unix(0, occurredAt).UTC()
-		item.NextAttemptAt = time.Unix(0, nextAttemptAt).UTC()
+		if outboxID.Valid {
+			item.ID = outboxID.Int64
+			item.DedupeKey = dedupeKey.String
+			item.AttemptCount = int(attemptCount.Int64)
+			item.LastError = lastError.String
+			item.DeliveryStatus = deliveryStatus.String
+			if nextAttemptAt.Valid {
+				item.NextAttemptAt = time.Unix(0, nextAttemptAt.Int64).UTC()
+			}
+		} else {
+			item.DeliveryStatus = item.Decision
+			item.LastError = item.Reason
+		}
 		item.Attempts = []NotificationAttemptRecord{}
 		history = append(history, item)
 	}
@@ -1051,6 +1089,9 @@ func (s *Store) NotificationHistory(ctx context.Context, limit int) ([]Notificat
 		return nil, err
 	}
 	for i := range history {
+		if history[i].ID == 0 {
+			continue
+		}
 		attemptRows, err := s.query(ctx, `SELECT attempt, status, error_message, duration_ms, occurred_at_ns
 			FROM notification_attempts WHERE outbox_id = ? ORDER BY attempt`, history[i].ID)
 		if err != nil {

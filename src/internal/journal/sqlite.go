@@ -27,10 +27,10 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read execution schema version: %w", err)
 	}
-	if version > 1 {
-		return fmt.Errorf("execution schema version %d is newer than supported version 1", version)
+	if version > 2 {
+		return fmt.Errorf("execution schema version %d is newer than supported version 2", version)
 	}
-	if version == 1 {
+	if version == 2 {
 		return nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -38,7 +38,13 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("begin execution schema migration: %w", err)
 	}
 	defer tx.Rollback()
-	statements := append(schemaStatements(false), "PRAGMA user_version = 1")
+	statements := []string{}
+	if version == 1 {
+		statements = append(statements, notificationDecisionSchema(false))
+	} else {
+		statements = schemaStatements(false)
+	}
+	statements = append(statements, "PRAGMA user_version = 2")
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate execution schema: %w", err)
@@ -86,6 +92,23 @@ func openSQLite(cfg Config) (*sql.DB, Dialect, error) {
 		}
 	}
 	return db, sqliteDialect{}, nil
+}
+
+func notificationDecisionSchema(postgres bool) string {
+	identity := "INTEGER PRIMARY KEY AUTOINCREMENT"
+	if postgres {
+		identity = "BIGSERIAL PRIMARY KEY"
+	}
+	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS notification_decisions (
+		id %s,
+		event_id BIGINT NOT NULL REFERENCES notification_events (id) ON DELETE CASCADE,
+		channel TEXT NOT NULL,
+		destination_key TEXT NOT NULL DEFAULT '',
+		decision TEXT NOT NULL CHECK (decision IN ('selected', 'suppressed')),
+		reason TEXT NOT NULL DEFAULT '',
+		occurred_at_ns BIGINT NOT NULL,
+		UNIQUE (event_id, channel, destination_key)
+	)`, identity)
 }
 
 func schemaStatements(postgres bool) []string {
@@ -242,6 +265,8 @@ func schemaStatements(postgres bool) []string {
 		)`, identity),
 		`CREATE INDEX notification_outbox_due_idx ON notification_outbox (status, next_attempt_at_ns)`,
 		`CREATE INDEX notification_attempts_outbox_idx ON notification_attempts (outbox_id, attempt)`,
+		notificationDecisionSchema(postgres),
+		`CREATE INDEX notification_decisions_event_idx ON notification_decisions (event_id)`,
 		`CREATE INDEX tool_events_type_time_idx ON tool_events (type, occurred_at_ns DESC)`,
 	}
 }

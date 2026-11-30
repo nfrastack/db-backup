@@ -83,9 +83,9 @@ func Test(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 }
 
 func emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent, force bool) error {
-	if !force && !Allows(profile, event.Type) {
+	eventSuppressed := !force && !Allows(profile, event.Type)
+	if eventSuppressed {
 		log.Trace("notifications", "event filtered", "event_key", event.Key, "event_type", event.Type)
-		return nil
 	}
 	maxAttempts, staleAfter, err := deliveryPolicy(profile)
 	if err != nil {
@@ -108,6 +108,12 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 		}
 		destinations = append(destinations, extra...)
 	}
+	if eventSuppressed {
+		for i := range destinations {
+			destinations[i].Suppressed = true
+			destinations[i].Reason = "event_filter"
+		}
+	}
 	if len(destinations) == 0 {
 		return nil
 	}
@@ -129,6 +135,9 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 		log.Warn("notifications", "recovered interrupted deliveries", "count", recovered)
 	}
 	log.Debug("notifications", "event enqueued", "event_key", event.Key, "event_type", event.Type, "destinations", len(destinations))
+	if eventSuppressed {
+		return nil
+	}
 	var immediateErrors []error
 	due, err := store.DueNotifications(ctx, time.Now().Add(time.Second), 1000)
 	if err != nil {
