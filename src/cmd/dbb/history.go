@@ -19,6 +19,7 @@ import (
 
 	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/log"
+	"github.com/nfrastack/db-backup/internal/notification"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
 )
 
@@ -106,6 +107,39 @@ func recordJournalArtifact(event runner.ArtifactEvent) {
 	}
 	if err := store.RecordArtifact(context.Background(), artifact); err != nil {
 		log.Warn("backup", "execution journal artifact record failed", "error", err.Error())
+	}
+	emitArtifactNotification(event)
+}
+
+func emitArtifactNotification(event runner.ArtifactEvent) {
+	eventType := ""
+	severity := "info"
+	switch event.Status {
+	case "ok":
+		eventType = journal.EventArtifactCreated
+	case "failed":
+		eventType = journal.EventArtifactFailed
+		severity = "error"
+	}
+	if eventType == "" || event.Job.NotificationCfg == nil {
+		return
+	}
+	payload := map[string]any{
+		"storage_key": event.StorageKey, "strategy": event.Sidecar.Strategy,
+		"raw_size": event.Sidecar.RawSize, "stored_size": event.Sidecar.Size,
+	}
+	if event.ErrorCategory != "" {
+		payload["category"] = event.ErrorCategory
+	}
+	if event.ErrorMessage != "" {
+		payload["message"] = event.ErrorMessage
+	}
+	key := event.RunID + ":" + event.StorageKey + ":" + eventType
+	if err := notification.Emit(context.Background(), globalJournalConfig, event.Job.NotificationCfg, journal.NotificationEvent{
+		Key: key, RunID: event.RunID, Type: eventType, Severity: severity, JobName: event.Job.Name,
+		Engine: event.Job.Type, Status: event.Status, Payload: payload, OccurredAt: time.Now().UTC(),
+	}); err != nil {
+		log.Warn("notifications", "artifact event failed", "run_id", event.RunID, "error", err.Error())
 	}
 }
 

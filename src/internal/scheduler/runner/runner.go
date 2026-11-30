@@ -51,6 +51,7 @@ type ArtifactEvent struct {
 	Status        string
 	ErrorCategory string
 	ErrorMessage  string
+	Job           config.JobConfig
 }
 
 type ArtifactSink func(ArtifactEvent)
@@ -1072,6 +1073,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 						RunID: job.RunID, StorageKey: storageBackend, ArtifactPath: artifactPath,
 						Sidecar: sc, SidecarData: sidecarData, Status: "failed",
 						ErrorCategory: "sidecar", ErrorMessage: strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "),
+						Job: job,
 					})
 					return fail("sidecar", err)
 				}
@@ -1083,7 +1085,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 				}
 			}
 			if sidecarWritten && !multi {
-				EmitArtifact(job.RunID, storageBackend, artifactPath, sc, sidecarData)
+				EmitArtifact(job, job.RunID, storageBackend, artifactPath, sc, sidecarData)
 			}
 			if sidecarWritten {
 				finishTask("sidecar", "succeeded", "", "")
@@ -1161,8 +1163,8 @@ func emitTaskEvent(job config.JobConfig, event TaskEvent) {
 	JLog(level, job, "task "+event.Status, fields...)
 }
 
-func EmitArtifact(runID, storageKey, artifactPath string, sc *retention.Sidecar, data []byte) {
-	EmitArtifactEvent(ArtifactEvent{RunID: runID, StorageKey: storageKey, ArtifactPath: artifactPath, Sidecar: sc, SidecarData: data, Status: "ok"})
+func EmitArtifact(job config.JobConfig, runID, storageKey, artifactPath string, sc *retention.Sidecar, data []byte) {
+	EmitArtifactEvent(ArtifactEvent{RunID: runID, StorageKey: storageKey, ArtifactPath: artifactPath, Sidecar: sc, SidecarData: data, Status: "ok", Job: job})
 }
 
 func EmitArtifactEvent(event ArtifactEvent) {

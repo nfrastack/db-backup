@@ -50,6 +50,13 @@ var SupporterValidateNotifications = func(c *NotificationConfig) error {
 	if c != nil && (len(c.Destinations) > 0 || len(c.Routing) > 0) {
 		return fmt.Errorf("notification destinations and routing require Supporter")
 	}
+	if c != nil {
+		for _, eventType := range c.Events {
+			if strings.HasPrefix(eventType, "artifact.") {
+				return fmt.Errorf("artifact notification events require Supporter")
+			}
+		}
+	}
 	return nil
 }
 

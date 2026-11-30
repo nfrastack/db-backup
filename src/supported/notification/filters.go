@@ -126,7 +126,8 @@ func matches(values []string, value string) bool {
 func knownNotificationEvent(eventType string) bool {
 	switch eventType {
 	case journal.EventRunStarted, journal.EventRunSucceeded, journal.EventRunFailed,
-		journal.EventTaskStarted, journal.EventTaskSucceeded, journal.EventTaskFailed:
+		journal.EventTaskStarted, journal.EventTaskSucceeded, journal.EventTaskFailed,
+		journal.EventArtifactCreated, journal.EventArtifactFailed:
 		return true
 	default:
 		return false

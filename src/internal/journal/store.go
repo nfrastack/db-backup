@@ -25,12 +25,14 @@ const (
 	StatusTimedOut    = "timed_out"
 	StatusInterrupted = "interrupted"
 
-	EventRunStarted    = "run.started"
-	EventRunSucceeded  = "run.succeeded"
-	EventRunFailed     = "run.failed"
-	EventTaskStarted   = "task.started"
-	EventTaskSucceeded = "task.succeeded"
-	EventTaskFailed    = "task.failed"
+	EventRunStarted      = "run.started"
+	EventRunSucceeded    = "run.succeeded"
+	EventRunFailed       = "run.failed"
+	EventTaskStarted     = "task.started"
+	EventTaskSucceeded   = "task.succeeded"
+	EventTaskFailed      = "task.failed"
+	EventArtifactCreated = "artifact.created"
+	EventArtifactFailed  = "artifact.failed"
 )
 
 var ErrRunState = errors.New("run is not in the expected state")
