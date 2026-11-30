@@ -13,6 +13,7 @@
        - add supporter teams notification provider
        - add supporter ntfy notification provider
        - add supporter rocketchat notification provider
+       - add supporter zulip notification provider
 
 ## 5.2.0dev
 
