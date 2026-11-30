@@ -51,11 +51,14 @@ func validateNotifications(profile *config.NotificationConfig) error {
 		if !core.ProviderExists(providerType) {
 			return fmt.Errorf("notification destination %q: unknown provider %q", name, providerType)
 		}
+		if _, err := decodeDestinationFilter(cfg); err != nil {
+			return fmt.Errorf("notification destination %q: %w", name, err)
+		}
 	}
 	return nil
 }
 
-func supporterDestinations(profile *config.NotificationConfig, eventKey string) ([]journal.NotificationDestination, error) {
+func supporterDestinations(profile *config.NotificationConfig, event journal.NotificationEvent) ([]journal.NotificationDestination, error) {
 	if profile == nil || len(profile.Destinations) == 0 {
 		return nil, nil
 	}
@@ -76,8 +79,15 @@ func supporterDestinations(profile *config.NotificationConfig, eventKey string) 
 		if !core.ProviderExists(providerType) {
 			return nil, fmt.Errorf("notification destination %q: unknown provider %q", name, providerType)
 		}
+		filter, err := decodeDestinationFilter(profile.Destinations[name])
+		if err != nil {
+			return nil, fmt.Errorf("notification destination %q: %w", name, err)
+		}
+		if !destinationAllows(filter, event) {
+			continue
+		}
 		destinations = append(destinations, journal.NotificationDestination{
-			Channel: providerType, Key: name, DedupeKey: eventKey + ":" + name,
+			Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
 		})
 	}
 	return destinations, nil

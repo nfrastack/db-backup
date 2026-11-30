@@ -102,7 +102,7 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 		if SupporterDestinations == nil {
 			return errors.New("notification destinations require Supporter")
 		}
-		extra, err := SupporterDestinations(profile, event.Key)
+		extra, err := SupporterDestinations(profile, event)
 		if err != nil {
 			return err
 		}

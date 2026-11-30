@@ -21,7 +21,7 @@ var (
 	providerMu sync.RWMutex
 	providers  = make(map[string]Provider)
 
-	SupporterDestinations func(*config.NotificationConfig, string) ([]journal.NotificationDestination, error)
+	SupporterDestinations func(*config.NotificationConfig, journal.NotificationEvent) ([]journal.NotificationDestination, error)
 )
 
 func RegisterProvider(name string, provider Provider) {
