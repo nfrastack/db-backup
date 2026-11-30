@@ -23,6 +23,7 @@ import (
 func init() {
 	config.SupporterValidateNotifications = validateNotifications
 	core.SupporterDestinations = supporterDestinations
+	core.RegisterProvider("generic-http", genericHTTPProvider{})
 }
 
 func validateNotifications(profile *config.NotificationConfig) error {

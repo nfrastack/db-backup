@@ -173,7 +173,7 @@ func deliverProvider(ctx context.Context, store *journal.Store, profile *config.
 		if !exists {
 			return fmt.Errorf("notification destination %q is not configured", item.DestinationKey)
 		}
-		return sendProvider(ctx, item.Channel, cfg, item)
+		return SendProvider(ctx, item.Channel, cfg, item)
 	})
 }
 

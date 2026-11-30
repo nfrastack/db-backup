@@ -43,7 +43,7 @@ func ProviderExists(name string) bool {
 	return exists
 }
 
-func sendProvider(ctx context.Context, name string, cfg map[string]any, item journal.Notification) error {
+func SendProvider(ctx context.Context, name string, cfg map[string]any, item journal.Notification) error {
 	providerMu.RLock()
 	provider, exists := providers[name]
 	providerMu.RUnlock()
