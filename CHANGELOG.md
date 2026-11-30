@@ -7,6 +7,7 @@
        - add supporter notification provider registry and named destinations
        - add supporter generic http notification provider
        - add supporter gotify notification provider
+       - add supporter discord notification provider
 
 ## 5.2.0dev
 
