@@ -73,6 +73,8 @@ type TaskEvent struct {
 
 type TaskSink func(TaskEvent)
 
+type NotificationTaskSink func(config.JobConfig, TaskEvent)
+
 type Outcome struct {
 	Engine      string
 	Trigger     string
@@ -86,12 +88,13 @@ type Outcome struct {
 }
 
 var (
-	recordOutcome       OutcomeSink
-	artifactSink        ArtifactSink
-	taskSink            TaskSink
-	taskEventsDefault   bool
-	taskProgressDefault bool
-	dryRun              atomic.Bool
+	recordOutcome        OutcomeSink
+	artifactSink         ArtifactSink
+	taskSink             TaskSink
+	notificationTaskSink NotificationTaskSink
+	taskEventsDefault    bool
+	taskProgressDefault  bool
+	dryRun               atomic.Bool
 )
 
 func (c *countingReader) Read(p []byte) (int, error) {
@@ -1098,6 +1101,8 @@ func SetArtifactSink(f ArtifactSink) { artifactSink = f }
 
 func SetTaskSink(f TaskSink) { taskSink = f }
 
+func SetNotificationTaskSink(f NotificationTaskSink) { notificationTaskSink = f }
+
 func SetTaskLogging(events, progress bool) {
 	taskEventsDefault = events
 	taskProgressDefault = progress
@@ -1120,6 +1125,9 @@ func taskProgressEnabled(job config.JobConfig) bool {
 func emitTaskEvent(job config.JobConfig, event TaskEvent) {
 	if taskSink != nil {
 		taskSink(event)
+	}
+	if notificationTaskSink != nil {
+		notificationTaskSink(job, event)
 	}
 	if event.Action == "create" {
 		return

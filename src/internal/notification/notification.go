@@ -46,8 +46,44 @@ func Allows(profile *config.NotificationConfig, eventType string) bool {
 	return false
 }
 
+func EmitRun(ctx context.Context, journalCfg journal.Config, job config.JobConfig, runID, eventType, status, category, message string) error {
+	if job.NotificationCfg == nil {
+		return nil
+	}
+	severity := "info"
+	payload := map[string]any{}
+	if eventType == journal.EventRunFailed {
+		severity = "error"
+		if category != "" {
+			payload["category"] = category
+		}
+		if message != "" {
+			payload["message"] = strings.ReplaceAll(strings.TrimSpace(message), "\n", " ")
+		}
+	}
+	return Emit(ctx, journalCfg, job.NotificationCfg, journal.NotificationEvent{
+		Key: runID + ":" + strings.TrimPrefix(eventType, "run."), RunID: runID, Type: eventType, Severity: severity,
+		JobName: job.Name, Engine: job.Type, Status: status, Payload: payload, OccurredAt: time.Now().UTC(),
+	})
+}
+
 func Emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent) error {
-	if !Allows(profile, event.Type) {
+	return emit(ctx, journalCfg, profile, event, false)
+}
+
+func Test(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig) error {
+	if profile == nil || profile.Webhook == nil {
+		return errors.New("notification test requires a webhook destination")
+	}
+	key := "notification-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	return emit(ctx, journalCfg, profile, journal.NotificationEvent{
+		Key: key, Type: journal.EventRunSucceeded, Severity: "info", JobName: "notification-test",
+		Status: journal.StatusSucceeded, Payload: map[string]any{"test": true}, OccurredAt: time.Now().UTC(),
+	}, true)
+}
+
+func emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent, force bool) error {
+	if !force && !Allows(profile, event.Type) {
 		log.Trace("notifications", "event filtered", "event_key", event.Key, "event_type", event.Type)
 		return nil
 	}
@@ -74,7 +110,7 @@ func Emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 		log.Warn("notifications", "event enqueue failed", "event_key", event.Key, "error", err.Error())
 		return err
 	}
-	recovered, err := store.RecoverStaleNotifications(ctx, time.Now().Add(-staleAfter), maxAttempts)
+	recovered, err := store.RecoverStaleNotificationsForJob(ctx, event.JobName, time.Now().Add(-staleAfter), maxAttempts)
 	if err != nil {
 		log.Warn("notifications", "stale delivery recovery failed", "error", err.Error())
 		return err
@@ -86,7 +122,7 @@ func Emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 	if profile.Webhook == nil {
 		return nil
 	}
-	due, err := store.DueNotifications(ctx, time.Now().Add(time.Second), 1000)
+	due, err := store.DueNotificationsForChannel(ctx, time.Now().Add(time.Second), 1000, "webhook")
 	if err != nil {
 		return err
 	}

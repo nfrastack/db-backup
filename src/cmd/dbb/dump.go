@@ -20,6 +20,7 @@ import (
 	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
+	"github.com/nfrastack/db-backup/internal/notification"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
 	versionPkg "github.com/nfrastack/db-backup/internal/version"
 )
@@ -112,6 +113,9 @@ func runManualDump(ctx context.Context, job config.JobConfig) error {
 	if err := store.MarkRunning(ctx, run.ID, time.Now().UTC()); err != nil {
 		log.Warn("backup", "execution journal run start failed", "error", err.Error())
 	}
+	if err := notification.EmitRun(ctx, globalJournalConfig, job, run.ID, journal.EventRunStarted, journal.StatusRunning, "", ""); err != nil {
+		log.Warn("notifications", "run started event failed", "run_id", run.ID, "error", err.Error())
+	}
 	runErr := runner.Run(ctx, job, "manual")
 	status := journal.StatusSucceeded
 	category := ""
@@ -125,6 +129,20 @@ func runManualDump(ctx context.Context, job config.JobConfig) error {
 	}
 	if err := store.FinishRun(context.Background(), run.ID, status, category, "", time.Now().UTC()); err != nil {
 		log.Warn("backup", "execution journal run finish failed", "error", err.Error())
+	}
+	notificationType := ""
+	message := ""
+	switch status {
+	case journal.StatusSucceeded:
+		notificationType = journal.EventRunSucceeded
+	case journal.StatusFailed:
+		notificationType = journal.EventRunFailed
+		message = "backup failed"
+	}
+	if notificationType != "" {
+		if err := notification.EmitRun(context.Background(), globalJournalConfig, job, run.ID, notificationType, status, category, message); err != nil {
+			log.Warn("notifications", "run finished event failed", "run_id", run.ID, "error", err.Error())
+		}
 	}
 	return runErr
 }

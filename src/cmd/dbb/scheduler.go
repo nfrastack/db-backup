@@ -15,6 +15,7 @@ import (
 	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
+	"github.com/nfrastack/db-backup/internal/notification"
 	sched "github.com/nfrastack/db-backup/internal/scheduler"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
 	versionPkg "github.com/nfrastack/db-backup/internal/version"
@@ -88,11 +89,28 @@ func cmdScheduler(args []string) int {
 	}
 	defer journalStore.Close()
 
+	if !*once {
+		workerDone := make(chan struct{})
+		go func() {
+			defer close(workerDone)
+			notification.Run(ctx, globalJournalConfig, notificationProfileResolver(cfg), 30*time.Second)
+		}()
+		defer func() {
+			cancel()
+			select {
+			case <-workerDone:
+			case <-time.After(15 * time.Second):
+				log.Warn("scheduler", "notification worker did not stop before timeout")
+			}
+		}()
+	}
+
 	run := func(job config.JobConfig) error {
 		return runner.Run(ctx, job, "scheduled")
 	}
 	sch := sched.NewWithRunner(cfg, run)
 	sch.SetJournal(journalStore)
+	sch.SetJournalConfig(globalJournalConfig)
 	mode := "daemon"
 	if *once {
 		mode = "once"
@@ -144,6 +162,17 @@ func cmdScheduler(args []string) int {
 		return code
 	}
 	return 0
+}
+
+func notificationProfileResolver(cfg *config.Config) notification.ProfileResolver {
+	return func(jobName string) *config.NotificationConfig {
+		for _, job := range cfg.Jobs {
+			if job.Name == jobName {
+				return job.NotificationCfg
+			}
+		}
+		return nil
+	}
 }
 
 func startReportLoop(ctx context.Context, cfg *config.Config) <-chan struct{} {

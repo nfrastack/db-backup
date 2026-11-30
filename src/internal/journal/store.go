@@ -185,6 +185,20 @@ type Notification struct {
 	AttemptCount   int
 	NextAttemptAt  time.Time
 	LastError      string
+	DeliveryStatus string
+}
+
+type NotificationAttemptRecord struct {
+	Attempt      int
+	Status       string
+	ErrorMessage string
+	DurationMS   int64
+	OccurredAt   time.Time
+}
+
+type NotificationHistoryEntry struct {
+	Notification
+	Attempts []NotificationAttemptRecord
 }
 
 type Store struct {
@@ -944,16 +958,31 @@ func (s *Store) EnqueueNotification(ctx context.Context, event NotificationEvent
 }
 
 func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) ([]Notification, error) {
+	return s.dueNotifications(ctx, now, limit, "")
+}
+
+func (s *Store) DueNotificationsForChannel(ctx context.Context, now time.Time, limit int, channel string) ([]Notification, error) {
+	return s.dueNotifications(ctx, now, limit, channel)
+}
+
+func (s *Store) dueNotifications(ctx context.Context, now time.Time, limit int, channel string) ([]Notification, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.query(ctx, `SELECT
+	query := `SELECT
 		o.id, o.event_id, e.event_key, e.run_id, e.occurred_at_ns, e.event_type, e.severity, e.job_name, e.engine, e.status,
 		e.task_id, e.task_seq, e.task_kind, e.task_name, e.payload_json,
-		o.channel, o.destination_key, o.dedupe_key, o.attempt_count, o.next_attempt_at_ns, o.last_error
+		o.channel, o.destination_key, o.dedupe_key, o.attempt_count, o.next_attempt_at_ns, o.last_error, o.status
 		FROM notification_outbox o JOIN notification_events e ON e.id = o.event_id
-		WHERE o.status IN ('queued', 'failed') AND o.next_attempt_at_ns <= ?
-		ORDER BY o.next_attempt_at_ns, o.id LIMIT ?`, now.UTC().UnixNano(), limit)
+		WHERE o.status IN ('queued', 'failed') AND o.next_attempt_at_ns <= ?`
+	args := []any{now.UTC().UnixNano()}
+	if channel != "" {
+		query += ` AND o.channel = ?`
+		args = append(args, channel)
+	}
+	query += ` ORDER BY o.next_attempt_at_ns, o.id LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list due notifications: %w", err)
 	}
@@ -968,7 +997,7 @@ func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) 
 			&notification.Severity, &notification.JobName, &notification.Engine, &notification.Status,
 			&notification.TaskID, &notification.TaskSeq, &notification.TaskKind, &notification.TaskName,
 			&notification.PayloadJSON, &notification.Channel, &notification.DestinationKey,
-			&notification.DedupeKey, &notification.AttemptCount, &nextAttemptAt, &notification.LastError,
+			&notification.DedupeKey, &notification.AttemptCount, &nextAttemptAt, &notification.LastError, &notification.DeliveryStatus,
 		); err != nil {
 			return nil, fmt.Errorf("scan notification: %w", err)
 		}
@@ -978,6 +1007,74 @@ func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) 
 		notifications = append(notifications, notification)
 	}
 	return notifications, rows.Err()
+}
+
+func (s *Store) NotificationHistory(ctx context.Context, limit int) ([]NotificationHistoryEntry, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.query(ctx, `SELECT
+		o.id, o.event_id, e.event_key, e.run_id, e.occurred_at_ns, e.event_type, e.severity, e.job_name, e.engine, e.status,
+		e.task_id, e.task_seq, e.task_kind, e.task_name, e.payload_json,
+		o.channel, o.destination_key, o.dedupe_key, o.attempt_count, o.next_attempt_at_ns, o.last_error, o.status
+		FROM notification_outbox o JOIN notification_events e ON e.id = o.event_id
+		ORDER BY o.id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list notification history: %w", err)
+	}
+	var history []NotificationHistoryEntry
+	for rows.Next() {
+		var item NotificationHistoryEntry
+		var runID sql.NullString
+		var occurredAt, nextAttemptAt int64
+		if err := rows.Scan(
+			&item.ID, &item.EventID, &item.EventKey, &runID, &occurredAt, &item.Type,
+			&item.Severity, &item.JobName, &item.Engine, &item.Status,
+			&item.TaskID, &item.TaskSeq, &item.TaskKind, &item.TaskName,
+			&item.PayloadJSON, &item.Channel, &item.DestinationKey,
+			&item.DedupeKey, &item.AttemptCount, &nextAttemptAt, &item.LastError, &item.DeliveryStatus,
+		); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan notification history: %w", err)
+		}
+		item.RunID = runID.String
+		item.OccurredAt = time.Unix(0, occurredAt).UTC()
+		item.NextAttemptAt = time.Unix(0, nextAttemptAt).UTC()
+		item.Attempts = []NotificationAttemptRecord{}
+		history = append(history, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range history {
+		attemptRows, err := s.query(ctx, `SELECT attempt, status, error_message, duration_ms, occurred_at_ns
+			FROM notification_attempts WHERE outbox_id = ? ORDER BY attempt`, history[i].ID)
+		if err != nil {
+			return nil, fmt.Errorf("list notification attempts: %w", err)
+		}
+		for attemptRows.Next() {
+			var attempt NotificationAttemptRecord
+			var occurredAt int64
+			if err := attemptRows.Scan(&attempt.Attempt, &attempt.Status, &attempt.ErrorMessage, &attempt.DurationMS, &occurredAt); err != nil {
+				attemptRows.Close()
+				return nil, fmt.Errorf("scan notification attempt: %w", err)
+			}
+			attempt.OccurredAt = time.Unix(0, occurredAt).UTC()
+			history[i].Attempts = append(history[i].Attempts, attempt)
+		}
+		if err := attemptRows.Err(); err != nil {
+			attemptRows.Close()
+			return nil, err
+		}
+		if err := attemptRows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return history, nil
 }
 
 func (s *Store) StartNotificationAttempt(ctx context.Context, notificationID int64) (int, error) {
@@ -1046,24 +1143,39 @@ func (s *Store) FinishNotificationAttempt(ctx context.Context, notificationID in
 }
 
 func (s *Store) RecoverStaleNotifications(ctx context.Context, staleBefore time.Time, maxAttempts int) (int, error) {
+	return s.recoverStaleNotifications(ctx, staleBefore, maxAttempts, "", nil)
+}
+
+func (s *Store) RecoverStaleNotificationsWithPolicy(ctx context.Context, staleBefore time.Time, maxAttempts int, policy func(string) int) (int, error) {
+	return s.recoverStaleNotifications(ctx, staleBefore, maxAttempts, "", policy)
+}
+
+func (s *Store) RecoverStaleNotificationsForJob(ctx context.Context, jobName string, staleBefore time.Time, maxAttempts int) (int, error) {
+	return s.recoverStaleNotifications(ctx, staleBefore, maxAttempts, jobName, nil)
+}
+
+func (s *Store) recoverStaleNotifications(ctx context.Context, staleBefore time.Time, maxAttempts int, jobFilter string, policy func(string) int) (int, error) {
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
-	rows, err := s.query(ctx, `SELECT o.id, o.attempt_count
+	rows, err := s.query(ctx, `SELECT o.id, o.attempt_count, e.job_name
 		FROM notification_outbox o
+		JOIN notification_events e ON e.id = o.event_id
 		LEFT JOIN notification_attempts a ON a.outbox_id = o.id AND a.attempt = o.attempt_count
-		WHERE o.status = 'sending' AND (a.occurred_at_ns IS NULL OR a.occurred_at_ns <= ?)`, staleBefore.UTC().UnixNano())
+		WHERE o.status = 'sending' AND (a.occurred_at_ns IS NULL OR a.occurred_at_ns <= ?)
+		AND (? = '' OR e.job_name = ?)`, staleBefore.UTC().UnixNano(), jobFilter, jobFilter)
 	if err != nil {
 		return 0, fmt.Errorf("list stale notifications: %w", err)
 	}
 	type staleNotification struct {
 		id      int64
 		attempt int
+		jobName string
 	}
 	var stale []staleNotification
 	for rows.Next() {
 		var item staleNotification
-		if err := rows.Scan(&item.id, &item.attempt); err != nil {
+		if err := rows.Scan(&item.id, &item.attempt, &item.jobName); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("scan stale notification: %w", err)
 		}
@@ -1086,7 +1198,13 @@ func (s *Store) RecoverStaleNotifications(ctx context.Context, staleBefore time.
 	for _, item := range stale {
 		status := "failed"
 		nextAttemptAt := now.UnixNano()
-		if item.attempt >= maxAttempts {
+		itemMaxAttempts := maxAttempts
+		if policy != nil {
+			if configured := policy(item.jobName); configured > 0 {
+				itemMaxAttempts = configured
+			}
+		}
+		if item.attempt >= itemMaxAttempts {
 			status = "dead"
 			nextAttemptAt = 0
 		}

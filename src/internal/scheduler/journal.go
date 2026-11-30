@@ -12,6 +12,7 @@ import (
 	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
+	"github.com/nfrastack/db-backup/internal/notification"
 	versionPkg "github.com/nfrastack/db-backup/internal/version"
 )
 
@@ -50,25 +51,36 @@ func (s *Scheduler) beginJournalRun(ctx context.Context, job config.JobConfig, t
 	return s.store, job.RunID
 }
 
-func (s *Scheduler) markJournalRunning(ctx context.Context, store *journal.Store, runID string) {
+func (s *Scheduler) markJournalRunning(ctx context.Context, store *journal.Store, job config.JobConfig, runID string) {
 	if store == nil {
 		return
 	}
 	if err := store.MarkRunning(ctx, runID, time.Now().UTC()); err != nil {
 		log.Warn("scheduler", "execution journal run start failed", "run_id", runID, "error", err.Error())
 	}
+	if err := notification.EmitRun(ctx, s.journalCfg, job, runID, journal.EventRunStarted, journal.StatusRunning, "", ""); err != nil {
+		log.Warn("notifications", "run started event failed", "run_id", runID, "error", err.Error())
+	}
 }
 
-func (s *Scheduler) finishJournalRun(store *journal.Store, runID, status, category string) {
+func (s *Scheduler) finishJournalRun(store *journal.Store, job config.JobConfig, runID, status, category, message string) {
 	if store == nil {
 		return
 	}
-	message := ""
-	if status == journal.StatusFailed {
-		message = "job failed"
-	}
 	if err := store.FinishRun(context.Background(), runID, status, category, message, time.Now().UTC()); err != nil {
 		log.Warn("scheduler", "execution journal run finish failed", "run_id", runID, "error", err.Error())
+	}
+	eventType := ""
+	switch status {
+	case journal.StatusSucceeded:
+		eventType = journal.EventRunSucceeded
+	case journal.StatusFailed:
+		eventType = journal.EventRunFailed
+	}
+	if eventType != "" {
+		if err := notification.EmitRun(context.Background(), s.journalCfg, job, runID, eventType, status, category, message); err != nil {
+			log.Warn("notifications", "run finished event failed", "run_id", runID, "error", err.Error())
+		}
 	}
 }
 

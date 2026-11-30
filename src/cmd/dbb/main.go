@@ -73,21 +73,22 @@ type command struct {
 }
 
 var commands = map[string]command{
-	"dump":      {run: cmdDump, desc: "Run a backup and pipe/save it"},
-	"restore":   {run: cmdRestore, desc: "Restore a backup (interactive or CLI)", supported: true, feature: "restore"},
-	"scheduler": {run: cmdScheduler, desc: "Run the scheduling daemon"},
-	"status":    {run: cmdStatus, desc: "Show current and recent job status"},
-	"history":   {run: cmdHistory, desc: "Show job execution history"},
-	"journal":   {run: cmdJournal, desc: "Query and export journal data"},
-	"list":      {run: cmdList, desc: "List available backups"},
-	"verify":    {run: cmdVerify, desc: "Verify backup integrity"},
-	"prune":     {run: cmdPrune, desc: "Prune old backups"},
-	"archive":   {run: cmdArchive, desc: "Archive old backups to secondary storage", supported: true, feature: "archive"},
-	"maintain":  {run: cmdMaintain, desc: "Run database maintenance", supported: true, feature: "maintenance"},
-	"license":   {run: cmdLicense, desc: "Perform license activities", supported: true},
-	"stats":     {run: cmdStats, desc: "Decode a usage-stats payload dump"},
-	"version":   {run: cmdVersion, desc: "Build details / version check"},
-	"help":      {run: cmdHelp, desc: "Yer looking at it"},
+	"dump":          {run: cmdDump, desc: "Run a backup and pipe/save it"},
+	"restore":       {run: cmdRestore, desc: "Restore a backup (interactive or CLI)", supported: true, feature: "restore"},
+	"scheduler":     {run: cmdScheduler, desc: "Run the scheduling daemon"},
+	"status":        {run: cmdStatus, desc: "Show current and recent job status"},
+	"history":       {run: cmdHistory, desc: "Show job execution history"},
+	"journal":       {run: cmdJournal, desc: "Query and export journal data"},
+	"notifications": {run: cmdNotifications, desc: "Test and inspect notification delivery"},
+	"list":          {run: cmdList, desc: "List available backups"},
+	"verify":        {run: cmdVerify, desc: "Verify backup integrity"},
+	"prune":         {run: cmdPrune, desc: "Prune old backups"},
+	"archive":       {run: cmdArchive, desc: "Archive old backups to secondary storage", supported: true, feature: "archive"},
+	"maintain":      {run: cmdMaintain, desc: "Run database maintenance", supported: true, feature: "maintenance"},
+	"license":       {run: cmdLicense, desc: "Perform license activities", supported: true},
+	"stats":         {run: cmdStats, desc: "Decode a usage-stats payload dump"},
+	"version":       {run: cmdVersion, desc: "Build details / version check"},
+	"help":          {run: cmdHelp, desc: "Yer looking at it"},
 }
 
 var commandAliases = map[string]string{
@@ -100,7 +101,7 @@ var commandGroups = []struct {
 	cmds  []string
 }{
 	{"Backup", []string{"dump", "restore", "verify"}},
-	{"Scheduling", []string{"scheduler", "status", "history", "journal"}},
+	{"Scheduling", []string{"scheduler", "status", "history", "journal", "notifications"}},
 	{"License", []string{"license"}},
 	{"Maintenance", []string{"maintain"}},
 	{"Retention", []string{"prune", "archive", "list"}},
@@ -778,6 +779,7 @@ Commands:
 		}
 		runner.SetTaskLogging(taskEvents, taskProgress)
 		runner.SetTaskSink(recordJournalTask)
+		runner.SetNotificationTaskSink(recordJournalNotificationTask)
 		start := time.Now()
 		manualOpDetail = manualDetail{}
 		code := c.run(filtered)

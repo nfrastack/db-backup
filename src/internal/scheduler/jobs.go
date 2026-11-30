@@ -295,7 +295,11 @@ func (s *Scheduler) runOnceJobWithTrigger(ctx context.Context, job config.JobCon
 			status = journal.StatusCancelled
 			category = "scheduler"
 		}
-		s.finishJournalRun(journalStore, journalRunID, status, category)
+		message := ""
+		if status == journal.StatusFailed {
+			message = "job failed"
+		}
+		s.finishJournalRun(journalStore, job, journalRunID, status, category, message)
 	}()
 	if s.slots != nil {
 		tq := time.Now()
@@ -319,7 +323,7 @@ func (s *Scheduler) runOnceJobWithTrigger(ctx context.Context, job config.JobCon
 		}
 		defer func() { <-s.slots }()
 	}
-	s.markJournalRunning(ctx, journalStore, journalRunID)
+	s.markJournalRunning(ctx, journalStore, job, journalRunID)
 	jobStart := time.Now()
 
 	if job.Backup == nil && job.MaintenanceCfg != nil {

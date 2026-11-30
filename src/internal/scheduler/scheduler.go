@@ -34,6 +34,7 @@ type Scheduler struct {
 	slots      chan struct{}
 	activity   ActivitySink
 	store      *journal.Store
+	journalCfg journal.Config
 	invocation journal.Invocation
 }
 
@@ -161,7 +162,8 @@ func (s *Scheduler) RunOnce() int {
 
 func (s *Scheduler) SetActivitySink(f ActivitySink) { s.activity = f }
 
-func (s *Scheduler) SetJournal(store *journal.Store) { s.store = store }
+func (s *Scheduler) SetJournal(store *journal.Store)     { s.store = store }
+func (s *Scheduler) SetJournalConfig(cfg journal.Config) { s.journalCfg = cfg }
 
 func (s *Scheduler) SetInvocation(invocation journal.Invocation) { s.invocation = invocation }
 

@@ -1,0 +1,192 @@
+// SPDX-FileCopyrightText: © 2026 Nfrastack <code@nfrastack.com>
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/nfrastack/db-backup/internal/config"
+	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/log"
+	"github.com/nfrastack/db-backup/internal/notification"
+	"github.com/nfrastack/db-backup/internal/scheduler/runner"
+)
+
+func recordJournalNotificationTask(job config.JobConfig, event runner.TaskEvent) {
+	eventType := ""
+	severity := "info"
+	payload := map[string]any{}
+	switch event.Action {
+	case "start":
+		eventType = journal.EventTaskStarted
+	case "finish":
+		switch event.Status {
+		case journal.StatusSucceeded:
+			eventType = journal.EventTaskSucceeded
+		case journal.StatusFailed:
+			eventType = journal.EventTaskFailed
+			severity = "error"
+			if event.ErrorCategory != "" {
+				payload["category"] = event.ErrorCategory
+			}
+			if event.ErrorMessage != "" {
+				payload["message"] = strings.ReplaceAll(strings.TrimSpace(event.ErrorMessage), "\n", " ")
+			}
+		}
+	}
+	if eventType == "" {
+		return
+	}
+	key := event.RunID + ":" + event.TaskID + ":" + strings.TrimPrefix(eventType, "task.")
+	if err := notification.Emit(context.Background(), globalJournalConfig, job.NotificationCfg, journal.NotificationEvent{
+		Key: key, RunID: event.RunID, Type: eventType, Severity: severity, JobName: job.Name,
+		Engine: job.Type, Status: event.Status, TaskID: event.TaskID, TaskSeq: event.TaskSeq,
+		TaskKind: event.Kind, TaskName: event.Name, Payload: payload, OccurredAt: event.OccurredAt,
+	}); err != nil {
+		log.Warn("notifications", "task event failed", "run_id", event.RunID, "task_id", event.TaskID, "error", err.Error())
+	}
+}
+
+func cmdNotifications(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: notifications: expected subcommand test, list, or history")
+		return 1
+	}
+	switch args[0] {
+	case "test":
+		return cmdNotificationsTest(args[1:])
+	case "list":
+		return cmdNotificationsList(args[1:])
+	case "history":
+		return cmdNotificationsHistory(args[1:])
+	default:
+		fmt.Fprintf(os.Stderr, "ERROR: notifications: unknown subcommand %q\n", args[0])
+		return 1
+	}
+}
+
+func cmdNotificationsTest(args []string) int {
+	fs := flag.NewFlagSet("notifications test", flag.ExitOnError)
+	profileName := fs.String("profile", "", "Notification profile")
+	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
+	fs.Parse(args)
+	if len(globalConfigPaths) == 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: notifications test: config file required")
+		return 1
+	}
+	cfg, err := config.LoadConfig(globalConfigPaths...)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications test: %v\n", err)
+		return 1
+	}
+	name := *profileName
+	if name == "" && cfg.Defaults != nil {
+		name = cfg.Defaults.Notifications
+	}
+	if name == "" {
+		fmt.Fprintln(os.Stderr, "ERROR: notifications test: --profile is required")
+		return 1
+	}
+	profile, ok := cfg.NotificationProfiles[name]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications test: profile %q not found\n", name)
+		return 1
+	}
+	journalCfg := globalJournalConfig
+	journalCfg.StateDir = *stateDir
+	if err := notification.Test(context.Background(), journalCfg, &profile); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications test: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stdout, "Notification test sent using profile %s\n", name)
+	return 0
+}
+
+func cmdNotificationsList(args []string) int {
+	fs := flag.NewFlagSet("notifications list", flag.ExitOnError)
+	fs.Parse(args)
+	if len(globalConfigPaths) == 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: notifications list: config file required")
+		return 1
+	}
+	cfg, err := config.LoadConfig(globalConfigPaths...)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications list: %v\n", err)
+		return 1
+	}
+	names := make([]string, 0, len(cfg.NotificationProfiles))
+	for name := range cfg.NotificationProfiles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		fmt.Fprintln(os.Stdout, "No notification profiles found")
+		return 0
+	}
+	for _, name := range names {
+		fmt.Fprintln(os.Stdout, name)
+	}
+	return 0
+}
+
+func cmdNotificationsHistory(args []string) int {
+	fs := flag.NewFlagSet("notifications history", flag.ExitOnError)
+	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
+	limit := fs.Int("limit", 100, "Maximum deliveries to show")
+	format := fs.String("format", "text", "Output format (text|json)")
+	fs.Parse(args)
+	if *limit <= 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: notifications history: --limit must be positive")
+		return 1
+	}
+	if *format != "text" && *format != "json" {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications history: unsupported format %q\n", *format)
+		return 1
+	}
+	journalCfg := globalJournalConfig
+	journalCfg.StateDir = *stateDir
+	store, err := journal.OpenConfig(journalCfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications history: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+	history, err := store.NotificationHistory(context.Background(), *limit)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications history: %v\n", err)
+		return 1
+	}
+	if *format == "json" {
+		data, err := json.MarshalIndent(history, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: notifications history: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(os.Stdout, string(data))
+		return 0
+	}
+	if len(history) == 0 {
+		fmt.Fprintln(os.Stdout, "No notification history found")
+		return 0
+	}
+	for _, item := range history {
+		fmt.Fprintf(os.Stdout, "%d %s %s %s %s %s attempts=%d", item.ID, item.OccurredAt.Format(time.RFC3339), item.EventKey, item.Type, item.Channel, item.DeliveryStatus, item.AttemptCount)
+		if item.LastError != "" {
+			fmt.Fprintf(os.Stdout, " error=%q", item.LastError)
+		}
+		if !item.NextAttemptAt.IsZero() && (item.DeliveryStatus == "failed" || item.DeliveryStatus == "queued") {
+			fmt.Fprintf(os.Stdout, " next=%s", item.NextAttemptAt.Format(time.RFC3339))
+		}
+		fmt.Fprintln(os.Stdout)
+	}
+	return 0
+}
