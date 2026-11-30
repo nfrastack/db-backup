@@ -14,6 +14,7 @@
        - add supporter ntfy notification provider
        - add supporter rocketchat notification provider
        - add supporter zulip notification provider
+       - add supporter uptime kuma monitor provider
 
 ## 5.2.0dev
 
