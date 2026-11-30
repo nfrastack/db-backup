@@ -28,6 +28,7 @@ func init() {
 	core.RegisterProvider("discord", discordProvider{})
 	core.RegisterProvider("mattermost", mattermostProvider{})
 	core.RegisterProvider("telegram", telegramProvider{})
+	core.RegisterProvider("teams", teamsProvider{})
 }
 
 func validateNotifications(profile *config.NotificationConfig) error {
