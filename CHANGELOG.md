@@ -1,5 +1,11 @@
 ## dev
 
+   ### Added
+     - maintenance additions
+       - (postgres) >19 VACUUM profiles (supporter)
+       - (postgres) post restore analyze modes (supporter)
+       - (postgres) explicit table REPACK with preflight (supporter)
+
    ### Changed
      - dump modifications
        - (postgres) exclude extension owned event triggers
