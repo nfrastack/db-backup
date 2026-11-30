@@ -1466,6 +1466,117 @@ func (s *Store) LastSentNotification(ctx context.Context, channel, destinationKe
 	return eventType, status, true, nil
 }
 
+func (s *Store) RetryNotification(ctx context.Context, notificationID int64, now time.Time) error {
+	result, err := s.exec(ctx, `UPDATE notification_outbox
+		SET status = 'queued', next_attempt_at_ns = ?, last_error = ''
+		WHERE id = ? AND status IN ('failed', 'dead')`, now.UTC().UnixNano(), notificationID)
+	if err != nil {
+		return fmt.Errorf("retry notification: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read notification retry result: %w", err)
+	}
+	if count == 0 {
+		return ErrRunState
+	}
+	return nil
+}
+
+func (s *Store) ReplayNotificationEvent(ctx context.Context, eventKey string, now time.Time) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin notification replay: %w", err)
+	}
+	defer tx.Rollback()
+	var event journalNotificationEvent
+	err = tx.QueryRowContext(ctx, rebind(s.dialect, `SELECT run_id, event_type, severity, job_name, engine, status,
+		task_id, task_seq, task_kind, task_name, payload_json, occurred_at_ns
+		FROM notification_events WHERE event_key = ?`), eventKey).Scan(
+		&event.runID, &event.eventType, &event.severity, &event.jobName, &event.engine, &event.status,
+		&event.taskID, &event.taskSeq, &event.taskKind, &event.taskName, &event.payloadJSON, &event.occurredAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("notification event %q not found", eventKey)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read notification event: %w", err)
+	}
+	now = now.UTC()
+	replayKey := "replay:" + eventKey + ":" + strconv.FormatInt(now.UnixNano(), 10)
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_events
+		(event_key, run_id, event_type, severity, job_name, engine, status,
+		 task_id, task_seq, task_kind, task_name, payload_json, occurred_at_ns, created_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		replayKey, event.runID, event.eventType, event.severity, event.jobName, event.engine, event.status,
+		event.taskID, event.taskSeq, event.taskKind, event.taskName, event.payloadJSON, now.UnixNano(), now.UnixNano())
+	if err != nil {
+		return "", fmt.Errorf("record replayed notification event: %w", err)
+	}
+	var replayEventID int64
+	if err := tx.QueryRowContext(ctx, rebind(s.dialect, `SELECT id FROM notification_events WHERE event_key = ?`), replayKey).Scan(&replayEventID); err != nil {
+		return "", fmt.Errorf("read replayed notification event: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, rebind(s.dialect, `SELECT channel, destination_key
+		FROM notification_decisions WHERE event_id = (SELECT id FROM notification_events WHERE event_key = ?) AND decision = 'selected'
+		ORDER BY id`), eventKey)
+	if err != nil {
+		return "", fmt.Errorf("list notification replay destinations: %w", err)
+	}
+	type destination struct {
+		channel string
+		key     string
+	}
+	var destinations []destination
+	for rows.Next() {
+		var item destination
+		if err := rows.Scan(&item.channel, &item.key); err != nil {
+			rows.Close()
+			return "", fmt.Errorf("scan notification replay destination: %w", err)
+		}
+		destinations = append(destinations, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", err
+	}
+	if err := rows.Close(); err != nil {
+		return "", err
+	}
+	for _, item := range destinations {
+		if _, err := tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_decisions
+			(event_id, channel, destination_key, decision, reason, occurred_at_ns)
+			VALUES (?, ?, ?, 'selected', '', ?)`), replayEventID, item.channel, item.key, now.UnixNano()); err != nil {
+			return "", fmt.Errorf("record notification replay decision: %w", err)
+		}
+		dedupeKey := replayKey + ":" + item.key
+		if _, err := tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_outbox
+			(event_id, channel, destination_key, status, attempt_count, next_attempt_at_ns, dedupe_key, created_at_ns)
+			VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)`), replayEventID, item.channel, item.key, now.UnixNano(), dedupeKey, now.UnixNano()); err != nil {
+			return "", fmt.Errorf("enqueue notification replay: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit notification replay: %w", err)
+	}
+	return replayKey, nil
+}
+
+type journalNotificationEvent struct {
+	runID       sql.NullString
+	eventType   string
+	severity    string
+	jobName     string
+	engine      string
+	status      string
+	taskID      string
+	taskSeq     int
+	taskKind    string
+	taskName    string
+	payloadJSON string
+	occurredAt  int64
+}
+
 func (s *Store) StartNotificationAttempt(ctx context.Context, notificationID int64) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
 	"github.com/nfrastack/db-backup/internal/notification"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
@@ -68,6 +70,10 @@ func cmdNotifications(args []string) int {
 		return cmdNotificationsList(args[1:])
 	case "history":
 		return cmdNotificationsHistory(args[1:])
+	case "retry":
+		return cmdNotificationsRetry(args[1:])
+	case "replay":
+		return cmdNotificationsReplay(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "ERROR: notifications: unknown subcommand %q\n", args[0])
 		return 1
@@ -135,6 +141,68 @@ func cmdNotificationsList(args []string) int {
 	for _, name := range names {
 		fmt.Fprintln(os.Stdout, name)
 	}
+	return 0
+}
+
+func cmdNotificationsRetry(args []string) int {
+	fs := flag.NewFlagSet("notifications retry", flag.ExitOnError)
+	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
+	fs.Parse(args)
+	if len(fs.Args()) != 1 {
+		fmt.Fprintln(os.Stderr, "ERROR: notifications retry: delivery ID required")
+		return 1
+	}
+	if err := license.AllowNotifications(); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications retry: %v\n", err)
+		return 1
+	}
+	id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
+	if err != nil || id < 1 {
+		fmt.Fprintln(os.Stderr, "ERROR: notifications retry: invalid delivery ID")
+		return 1
+	}
+	journalCfg := globalJournalConfig
+	journalCfg.StateDir = *stateDir
+	store, err := journal.OpenConfig(journalCfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications retry: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+	if err := store.RetryNotification(context.Background(), id, time.Now().UTC()); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications retry: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stdout, "Notification delivery %d queued for retry\n", id)
+	return 0
+}
+
+func cmdNotificationsReplay(args []string) int {
+	fs := flag.NewFlagSet("notifications replay", flag.ExitOnError)
+	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
+	fs.Parse(args)
+	if len(fs.Args()) != 1 {
+		fmt.Fprintln(os.Stderr, "ERROR: notifications replay: event ID required")
+		return 1
+	}
+	if err := license.AllowNotifications(); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications replay: %v\n", err)
+		return 1
+	}
+	journalCfg := globalJournalConfig
+	journalCfg.StateDir = *stateDir
+	store, err := journal.OpenConfig(journalCfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications replay: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+	eventKey, err := store.ReplayNotificationEvent(context.Background(), fs.Arg(0), time.Now().UTC())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications replay: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stdout, "Notification event replayed as %s\n", eventKey)
 	return 0
 }
 
