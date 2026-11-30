@@ -222,6 +222,23 @@ type digestItem struct {
 	status      string
 	taskName    string
 	payloadJSON string
+	occurredAt  time.Time
+}
+
+type DigestState struct {
+	NextDigestAt time.Time
+	LastDigestAt time.Time
+	LastSentAt   time.Time
+}
+
+type DigestEvent struct {
+	JobName     string
+	EventType   string
+	Severity    string
+	Status      string
+	TaskName    string
+	PayloadJSON string
+	OccurredAt  time.Time
 }
 
 type Store struct {
@@ -1198,13 +1215,45 @@ func (s *Store) UpdateDigestState(ctx context.Context, channel, destinationKey s
 	return nil
 }
 
+func (s *Store) DigestState(ctx context.Context, channel, destinationKey string) (DigestState, error) {
+	var state DigestState
+	var nextDigestAt int64
+	var lastDigestAt, lastSentAt sql.NullInt64
+	err := s.queryRow(ctx, `SELECT next_digest_at_ns, last_digest_at_ns, last_sent_at_ns
+		FROM notification_digest_state WHERE channel = ? AND destination_key = ?`,
+		channel, destinationKey).Scan(&nextDigestAt, &lastDigestAt, &lastSentAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return state, nil
+	}
+	if err != nil {
+		return state, fmt.Errorf("read notification digest state: %w", err)
+	}
+	state.NextDigestAt = time.Unix(0, nextDigestAt).UTC()
+	if lastDigestAt.Valid {
+		state.LastDigestAt = time.Unix(0, lastDigestAt.Int64).UTC()
+	}
+	if lastSentAt.Valid {
+		state.LastSentAt = time.Unix(0, lastSentAt.Int64).UTC()
+	}
+	return state, nil
+}
+
+func (s *Store) DeferDigestState(ctx context.Context, channel, destinationKey string, nextDigestAt time.Time) error {
+	_, err := s.exec(ctx, `UPDATE notification_digest_state SET next_digest_at_ns = ?
+		WHERE channel = ? AND destination_key = ?`, nextDigestAt.UTC().UnixNano(), channel, destinationKey)
+	if err != nil {
+		return fmt.Errorf("defer notification digest state: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) DueDigestBatches(ctx context.Context, now time.Time, limit int) ([]DigestBatch, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.query(ctx, `SELECT s.channel, s.destination_key, s.next_digest_at_ns, MIN(i.created_at_ns), COUNT(*)
+	rows, err := s.query(ctx, `SELECT s.channel, s.destination_key, s.next_digest_at_ns, MIN(i.created_at_ns), COUNT(i.id)
 		FROM notification_digest_state s
-		JOIN notification_digest_items i ON i.channel = s.channel AND i.destination_key = s.destination_key AND i.digest_event_id IS NULL
+		LEFT JOIN notification_digest_items i ON i.channel = s.channel AND i.destination_key = s.destination_key AND i.digest_event_id IS NULL
 		WHERE s.next_digest_at_ns <= ?
 		GROUP BY s.channel, s.destination_key
 		ORDER BY s.next_digest_at_ns LIMIT ?`, now.UTC().UnixNano(), limit)
@@ -1215,24 +1264,51 @@ func (s *Store) DueDigestBatches(ctx context.Context, now time.Time, limit int) 
 	var batches []DigestBatch
 	for rows.Next() {
 		var batch DigestBatch
-		var nextDigestAt, oldest int64
+		var nextDigestAt, oldest sql.NullInt64
 		if err := rows.Scan(&batch.Channel, &batch.DestinationKey, &nextDigestAt, &oldest, &batch.Count); err != nil {
 			return nil, fmt.Errorf("scan due notification digest: %w", err)
 		}
-		batch.NextDigestAt = time.Unix(0, nextDigestAt).UTC()
-		batch.Oldest = time.Unix(0, oldest).UTC()
+		if nextDigestAt.Valid {
+			batch.NextDigestAt = time.Unix(0, nextDigestAt.Int64).UTC()
+		}
+		if oldest.Valid {
+			batch.Oldest = time.Unix(0, oldest.Int64).UTC()
+		}
 		batches = append(batches, batch)
 	}
 	return batches, rows.Err()
 }
 
-func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey string, now time.Time) (string, int, error) {
+func (s *Store) DigestEvents(ctx context.Context, channel, destinationKey string, since time.Time) ([]DigestEvent, error) {
+	rows, err := s.query(ctx, `SELECT e.job_name, e.event_type, e.severity, e.status, e.task_name, e.payload_json, e.occurred_at_ns
+		FROM notification_digest_items i
+		JOIN notification_events e ON e.id = i.event_id
+		WHERE i.channel = ? AND i.destination_key = ? AND i.digest_event_id IS NULL AND e.occurred_at_ns >= ?
+		ORDER BY e.occurred_at_ns, i.id`, channel, destinationKey, since.UTC().UnixNano())
+	if err != nil {
+		return nil, fmt.Errorf("list notification digest events: %w", err)
+	}
+	defer rows.Close()
+	var events []DigestEvent
+	for rows.Next() {
+		var event DigestEvent
+		var occurredAt int64
+		if err := rows.Scan(&event.JobName, &event.EventType, &event.Severity, &event.Status, &event.TaskName, &event.PayloadJSON, &occurredAt); err != nil {
+			return nil, fmt.Errorf("scan notification digest event: %w", err)
+		}
+		event.OccurredAt = time.Unix(0, occurredAt).UTC()
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey string, now, since time.Time, allowEmpty bool) (string, int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", 0, fmt.Errorf("begin notification digest batch: %w", err)
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, rebind(s.dialect, `SELECT i.id, e.job_name, e.event_type, e.status, e.task_name, e.payload_json
+	rows, err := tx.QueryContext(ctx, rebind(s.dialect, `SELECT i.id, e.job_name, e.event_type, e.status, e.task_name, e.payload_json, e.occurred_at_ns
 		FROM notification_digest_items i
 		JOIN notification_events e ON e.id = i.event_id
 		WHERE i.channel = ? AND i.destination_key = ? AND i.digest_event_id IS NULL
@@ -1243,9 +1319,14 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	var items []digestItem
 	for rows.Next() {
 		var item digestItem
-		if err := rows.Scan(&item.id, &item.jobName, &item.eventType, &item.status, &item.taskName, &item.payloadJSON); err != nil {
+		var occurredAt int64
+		if err := rows.Scan(&item.id, &item.jobName, &item.eventType, &item.status, &item.taskName, &item.payloadJSON, &occurredAt); err != nil {
 			rows.Close()
 			return "", 0, fmt.Errorf("scan notification digest item: %w", err)
+		}
+		item.occurredAt = time.Unix(0, occurredAt).UTC()
+		if item.occurredAt.Before(since) {
+			continue
 		}
 		items = append(items, item)
 	}
@@ -1256,11 +1337,14 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	if err := rows.Close(); err != nil {
 		return "", 0, err
 	}
-	if len(items) == 0 {
+	if len(items) == 0 && !allowEmpty {
 		return "", 0, nil
 	}
 	now = now.UTC()
-	eventKey := "digest:" + strconv.FormatInt(items[0].id, 10)
+	eventKey := "digest-empty:" + strconv.FormatInt(now.UnixNano(), 10)
+	if len(items) > 0 {
+		eventKey = "digest:" + strconv.FormatInt(items[0].id, 10)
+	}
 	payload, err := json.Marshal(map[string]any{"message": digestSummary(items)})
 	if err != nil {
 		return "", 0, fmt.Errorf("encode notification digest: %w", err)
@@ -1292,10 +1376,12 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 		return "", 0, fmt.Errorf("enqueue notification digest: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_decisions
-		SET reason = 'digested'
-		WHERE channel = ? AND destination_key = ?
-		AND event_id IN (SELECT event_id FROM notification_digest_items WHERE channel = ? AND destination_key = ? AND digest_event_id IS NULL)`),
-		channel, destinationKey, channel, destinationKey)
+		SET reason = CASE WHEN e.occurred_at_ns >= ? THEN 'digested' ELSE 'superseded' END
+		FROM notification_events e
+		WHERE notification_decisions.event_id = e.id
+		AND notification_decisions.channel = ? AND notification_decisions.destination_key = ?
+		AND notification_decisions.event_id IN (SELECT event_id FROM notification_digest_items WHERE channel = ? AND destination_key = ? AND digest_event_id IS NULL)`),
+		since.UTC().UnixNano(), channel, destinationKey, channel, destinationKey)
 	if err != nil {
 		return "", 0, fmt.Errorf("update notification digest decisions: %w", err)
 	}
@@ -1424,6 +1510,15 @@ func (s *Store) FinishNotificationAttempt(ctx context.Context, notificationID in
 	}
 	if err != nil {
 		return fmt.Errorf("finish notification attempt: %w", err)
+	}
+	if status == "sent" {
+		_, err = tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_digest_state
+			SET last_sent_at_ns = ?
+			WHERE channel = (SELECT channel FROM notification_outbox WHERE id = ?)
+			AND destination_key = (SELECT destination_key FROM notification_outbox WHERE id = ?)`), now.UnixNano(), notificationID, notificationID)
+		if err != nil {
+			return fmt.Errorf("update notification digest send state: %w", err)
+		}
 	}
 	_, err = tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_attempts
 		SET status = ?, error_message = ?, duration_ms = ?, occurred_at_ns = ?

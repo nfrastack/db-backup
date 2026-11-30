@@ -27,10 +27,10 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read execution schema version: %w", err)
 	}
-	if version > 3 {
-		return fmt.Errorf("execution schema version %d is newer than supported version 3", version)
+	if version > 4 {
+		return fmt.Errorf("execution schema version %d is newer than supported version 4", version)
 	}
-	if version == 3 {
+	if version == 4 {
 		return nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -45,9 +45,14 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 		if version == 1 {
 			statements = append(statements, notificationDecisionSchema(false))
 		}
-		statements = append(statements, notificationDigestSchema(false), notificationDigestStateSchema(false))
+		if version <= 2 {
+			statements = append(statements, notificationDigestSchema(false), notificationDigestStateSchema(false))
+		}
+		if version == 3 {
+			statements = append(statements, "ALTER TABLE notification_digest_state ADD COLUMN last_sent_at_ns BIGINT")
+		}
 	}
-	statements = append(statements, "PRAGMA user_version = 3")
+	statements = append(statements, "PRAGMA user_version = 4")
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate execution schema: %w", err)
@@ -136,6 +141,7 @@ func notificationDigestStateSchema(postgres bool) string {
 		destination_key TEXT NOT NULL DEFAULT '',
 		next_digest_at_ns BIGINT NOT NULL,
 		last_digest_at_ns BIGINT,
+		last_sent_at_ns BIGINT,
 		PRIMARY KEY (channel, destination_key)
 	)`
 }

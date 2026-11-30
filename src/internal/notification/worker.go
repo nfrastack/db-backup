@@ -107,20 +107,42 @@ func flushDigests(ctx context.Context, store *journal.Store, resolver Destinatio
 		if profile == nil {
 			continue
 		}
-		interval, configured, err := configuredDigestInterval(profile.Destinations[batch.DestinationKey])
+		schedule, configured, err := configuredDigest(profile.Destinations[batch.DestinationKey])
 		if err != nil {
 			return err
 		}
 		if !configured {
 			continue
 		}
-		_, count, err := store.CreateDigestBatch(ctx, batch.Channel, batch.DestinationKey, time.Now().UTC())
+		now := time.Now().UTC()
+		state, err := store.DigestState(ctx, batch.Channel, batch.DestinationKey)
 		if err != nil {
 			return err
 		}
-		if count > 0 {
-			now := time.Now().UTC()
-			if err := store.UpdateDigestState(ctx, batch.Channel, batch.DestinationKey, now, now.Add(interval)); err != nil {
+		since := digestSince(schedule, state, now)
+		events, err := store.DigestEvents(ctx, batch.Channel, batch.DestinationKey, since)
+		if err != nil {
+			return err
+		}
+		problems := 0
+		for _, event := range events {
+			if event.Status == journal.StatusFailed || event.Severity == "error" || event.Severity == "critical" {
+				problems++
+			}
+		}
+		send := schedule.sendWhen == "always" || schedule.sendWhen == "activity" && len(events) > 0 || schedule.sendWhen == "problems" && problems > 0
+		if !send {
+			if err := store.DeferDigestState(ctx, batch.Channel, batch.DestinationKey, now.Add(schedule.interval)); err != nil {
+				return err
+			}
+			continue
+		}
+		eventKey, _, err := store.CreateDigestBatch(ctx, batch.Channel, batch.DestinationKey, now, since, schedule.sendWhen == "always")
+		if err != nil {
+			return err
+		}
+		if eventKey != "" {
+			if err := store.UpdateDigestState(ctx, batch.Channel, batch.DestinationKey, now, now.Add(schedule.interval)); err != nil {
 				return err
 			}
 		}
@@ -128,20 +150,93 @@ func flushDigests(ctx context.Context, store *journal.Store, resolver Destinatio
 	return nil
 }
 
-func configuredDigestInterval(cfg map[string]any) (time.Duration, bool, error) {
+type digestSchedule struct {
+	interval time.Duration
+	since    string
+	sendWhen string
+}
+
+func configuredDigest(cfg map[string]any) (digestSchedule, bool, error) {
 	digest, ok := cfg["digest"].(map[string]any)
 	if !ok {
-		return 0, false, nil
+		return digestSchedule{}, false, nil
 	}
-	raw, ok := digest["interval"].(string)
-	if !ok || raw == "" {
-		return 0, false, errors.New("digest interval is required")
-	}
-	interval, err := time.ParseDuration(raw)
+	rawInterval, _ := digest["interval"].(string)
+	interval, err := time.ParseDuration(rawInterval)
 	if err != nil || interval <= 0 {
-		return 0, false, errors.New("digest interval must be a positive duration")
+		return digestSchedule{}, false, errors.New("digest interval must be a positive duration")
 	}
-	return interval, true, nil
+	since, _ := digest["since"].(string)
+	if since == "" {
+		since = "last_digest"
+	}
+	sendWhen, _ := digest["send_when"].(string)
+	if sendWhen == "" {
+		sendWhen = "activity"
+	}
+	if since != "last_sent" && since != "last_digest" {
+		if _, err := time.ParseDuration(since); err != nil {
+			return digestSchedule{}, false, errors.New("digest since must be last_sent, last_digest, or a duration")
+		}
+	}
+	switch sendWhen {
+	case "problems", "activity", "always":
+	default:
+		return digestSchedule{}, false, errors.New("digest send_when must be problems, activity, or always")
+	}
+	return digestSchedule{interval: interval, since: since, sendWhen: sendWhen}, true, nil
+}
+
+func digestSince(schedule digestSchedule, state journal.DigestState, now time.Time) time.Time {
+	switch schedule.since {
+	case "last_sent":
+		if !state.LastSentAt.IsZero() {
+			return state.LastSentAt
+		}
+		if !state.LastDigestAt.IsZero() {
+			return state.LastDigestAt
+		}
+	case "last_digest":
+		if !state.LastDigestAt.IsZero() {
+			return state.LastDigestAt
+		}
+	default:
+		if duration, err := time.ParseDuration(schedule.since); err == nil {
+			return now.Add(-duration)
+		}
+	}
+	return now.Add(-schedule.interval)
+}
+
+func InitializeDigestDestinations(ctx context.Context, journalCfg journal.Config, profiles []*config.NotificationConfig) error {
+	if len(profiles) == 0 {
+		return nil
+	}
+	store, err := journal.OpenConfig(journalCfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	for _, profile := range profiles {
+		if profile == nil {
+			continue
+		}
+		for name, cfg := range profile.Destinations {
+			schedule, configured, err := configuredDigest(cfg)
+			if err != nil {
+				return err
+			}
+			if !configured {
+				continue
+			}
+			providerType, _ := cfg["type"].(string)
+			if err := store.EnsureDigestState(ctx, providerType, name, now.Add(schedule.interval)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func Run(ctx context.Context, journalCfg journal.Config, resolver ProfileResolver, interval time.Duration, destinationResolvers ...DestinationResolver) {

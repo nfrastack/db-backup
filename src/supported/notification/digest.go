@@ -18,6 +18,8 @@ import (
 
 type digestConfig struct {
 	Interval string `yaml:"interval"`
+	Since    string `yaml:"since"`
+	SendWhen string `yaml:"send_when"`
 }
 
 func decodeDigest(cfg map[string]any) (digestConfig, time.Duration, bool, error) {
@@ -36,6 +38,22 @@ func decodeDigest(cfg map[string]any) (digestConfig, time.Duration, bool, error)
 	interval, err := time.ParseDuration(digest.Interval)
 	if err != nil || interval <= 0 {
 		return digestConfig{}, 0, false, fmt.Errorf("digest interval must be a positive duration")
+	}
+	if digest.Since == "" {
+		digest.Since = "last_digest"
+	}
+	if digest.Since != "last_sent" && digest.Since != "last_digest" {
+		if _, err := time.ParseDuration(digest.Since); err != nil {
+			return digestConfig{}, 0, false, fmt.Errorf("digest since must be last_sent, last_digest, or a duration")
+		}
+	}
+	if digest.SendWhen == "" {
+		digest.SendWhen = "activity"
+	}
+	switch digest.SendWhen {
+	case "problems", "activity", "always":
+	default:
+		return digestConfig{}, 0, false, fmt.Errorf("digest send_when must be problems, activity, or always")
 	}
 	return digest, interval, true, nil
 }

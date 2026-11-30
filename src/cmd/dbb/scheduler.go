@@ -90,6 +90,15 @@ func cmdScheduler(args []string) int {
 	defer journalStore.Close()
 
 	if !*once {
+		profiles := make([]*config.NotificationConfig, 0, len(cfg.Jobs))
+		for _, job := range cfg.Jobs {
+			if job.NotificationCfg != nil {
+				profiles = append(profiles, job.NotificationCfg)
+			}
+		}
+		if err := notification.InitializeDigestDestinations(ctx, globalJournalConfig, profiles); err != nil {
+			log.Warn("scheduler", "notification digest initialization failed", "error", err.Error())
+		}
 		workerDone := make(chan struct{})
 		go func() {
 			defer close(workerDone)
