@@ -20,6 +20,7 @@ import (
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/database/common"
 	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
 )
 
 func SendSMTP(ctx context.Context, cfg *config.SMTPConfig, item journal.Notification) error {
@@ -189,8 +190,21 @@ func smtpMessage(cfg *config.SMTPConfig, item journal.Notification, recipients [
 		"Subject: " + subject + "\r\n" +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
-		body.String() + "\r\n"
+		body.String() + smtpBranding(license.Edition()) + "\r\n"
 	return []byte(message)
+}
+
+func smtpBranding(edition string) string {
+	if edition == "supported" {
+		return "\n--\ndb-backup Supporter\nhttps://nfrastack.com/db-backup\n"
+	}
+	return "\n--\n" +
+		"db-backup Community\n" +
+		"https://nfrastack.com/db-backup\n" +
+		"Documentation: https://nfrastack.com/db-backup/guides/quickstart\n" +
+		"Support: https://nfrastack.com/db-backup/support\n" +
+		"Supporter adds routing, quiet hours, digests, and advanced notification providers.\n" +
+		"https://nfrastack.com/db-backup/license/buy\n"
 }
 
 func cleanSMTPField(value string) string {
