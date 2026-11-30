@@ -26,6 +26,7 @@ func init() {
 	core.RegisterProvider("generic-http", genericHTTPProvider{})
 	core.RegisterProvider("gotify", gotifyProvider{})
 	core.RegisterProvider("discord", discordProvider{})
+	core.RegisterProvider("mattermost", mattermostProvider{})
 }
 
 func validateNotifications(profile *config.NotificationConfig) error {

@@ -8,6 +8,7 @@
        - add supporter generic http notification provider
        - add supporter gotify notification provider
        - add supporter discord notification provider
+       - add supporter mattermost notification provider
 
 ## 5.2.0dev
 
