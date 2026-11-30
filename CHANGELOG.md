@@ -21,6 +21,7 @@
        - notification routing (supporter)
        - notification quiet hours (supporter)
        - notification deduplication (supporter)
+       - notification cooldowns (supporter)
        - bump usage stats schema to version 6
 
 ## 5.2.0dev
