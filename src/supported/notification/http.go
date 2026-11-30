@@ -35,15 +35,22 @@ type httpDestinationConfig struct {
 }
 
 func decodeHTTPConfig(cfg map[string]any) (*httpDestinationConfig, error) {
-	data, err := yaml.Marshal(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("encode notification destination: %w", err)
-	}
 	var decoded httpDestinationConfig
-	if err := yaml.Unmarshal(data, &decoded); err != nil {
-		return nil, fmt.Errorf("decode notification destination: %w", err)
+	if err := decodeDestination(cfg, &decoded); err != nil {
+		return nil, err
 	}
 	return &decoded, nil
+}
+
+func decodeDestination(cfg map[string]any, destination any) error {
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("encode notification destination: %w", err)
+	}
+	if err := yaml.Unmarshal(data, destination); err != nil {
+		return fmt.Errorf("decode notification destination: %w", err)
+	}
+	return nil
 }
 
 func newHTTPClient(cfg *httpDestinationConfig) (*http.Client, error) {

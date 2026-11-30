@@ -6,6 +6,7 @@
        - add smtp support
        - add supporter notification provider registry and named destinations
        - add supporter generic http notification provider
+       - add supporter gotify notification provider
 
 ## 5.2.0dev
 

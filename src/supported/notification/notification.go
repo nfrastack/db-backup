@@ -24,6 +24,7 @@ func init() {
 	config.SupporterValidateNotifications = validateNotifications
 	core.SupporterDestinations = supporterDestinations
 	core.RegisterProvider("generic-http", genericHTTPProvider{})
+	core.RegisterProvider("gotify", gotifyProvider{})
 }
 
 func validateNotifications(profile *config.NotificationConfig) error {
