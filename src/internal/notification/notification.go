@@ -125,8 +125,11 @@ func testNotificationEvent() journal.NotificationEvent {
 }
 
 func emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent, force bool) error {
-	eventSuppressed := !force && !Allows(profile, event.Type)
-	if eventSuppressed {
+	profileDisabled := profile != nil && profile.Enabled != nil && !*profile.Enabled
+	eventSuppressed := profileDisabled || !force && !Allows(profile, event.Type)
+	if profileDisabled {
+		log.Trace("notifications", "profile disabled", "event_key", event.Key, "event_type", event.Type)
+	} else if eventSuppressed {
 		log.Trace("notifications", "event filtered", "event_key", event.Key, "event_type", event.Type)
 	}
 	maxAttempts, staleAfter, err := deliveryPolicy(profile)
@@ -159,7 +162,11 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 	if eventSuppressed {
 		for i := range destinations {
 			destinations[i].Suppressed = true
-			destinations[i].Reason = "event_filter"
+			if profileDisabled {
+				destinations[i].Reason = "disabled"
+			} else {
+				destinations[i].Reason = "event_filter"
+			}
 		}
 	}
 	if len(destinations) == 0 {

@@ -128,6 +128,7 @@ type JobConfig struct {
 }
 
 type NotificationConfig struct {
+	Enabled      *bool                       `yaml:"enabled,omitempty"`
 	Events       []string                    `yaml:"events"`
 	Webhook      *WebhookConfig              `yaml:"webhook,omitempty"`
 	SMTP         *SMTPConfig                 `yaml:"smtp,omitempty"`
