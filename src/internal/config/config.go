@@ -47,8 +47,8 @@ type Config struct {
 var SupporterResolveRestore = func(c *Config, r *RestoreConfig) error { return nil }
 
 var SupporterValidateNotifications = func(c *NotificationConfig) error {
-	if c != nil && len(c.Destinations) > 0 {
-		return fmt.Errorf("notification destinations require Supporter")
+	if c != nil && (len(c.Destinations) > 0 || len(c.Routing) > 0) {
+		return fmt.Errorf("notification destinations and routing require Supporter")
 	}
 	return nil
 }

@@ -18,6 +18,7 @@
        - add supporter apprise api notification provider
        - notification destination filters (supporter)
        - add notification decision audit journal
+       - notification routing (supporter)
        - bump usage stats schema to version 6
 
 ## 5.2.0dev

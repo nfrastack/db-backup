@@ -33,7 +33,7 @@ func decodeDestinationFilter(cfg map[string]any) (destinationFilter, error) {
 	case []string:
 		filter.Allow = typed
 	case []any:
-		items, err := stringList(typed)
+		items, err := eventStringList(typed)
 		if err != nil {
 			return destinationFilter{}, err
 		}
@@ -51,7 +51,7 @@ func decodeDestinationFilter(cfg map[string]any) (destinationFilter, error) {
 	return filter, nil
 }
 
-func stringList(value []any) ([]string, error) {
+func eventStringList(value []any) ([]string, error) {
 	items := make([]string, 0, len(value))
 	for _, raw := range value {
 		item, ok := raw.(string)

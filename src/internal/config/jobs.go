@@ -132,6 +132,7 @@ type NotificationConfig struct {
 	Webhook      *WebhookConfig              `yaml:"webhook,omitempty"`
 	SMTP         *SMTPConfig                 `yaml:"smtp,omitempty"`
 	Destinations map[string]map[string]any   `yaml:"destinations,omitempty"`
+	Routing      map[string]any              `yaml:"routing,omitempty"`
 	Delivery     *NotificationDeliveryConfig `yaml:"delivery,omitempty"`
 }
 

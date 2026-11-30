@@ -40,6 +40,13 @@ func validateNotifications(profile *config.NotificationConfig) error {
 	if profile == nil || len(profile.Destinations) == 0 {
 		return nil
 	}
+	routing, err := routingForProfile(profile)
+	if err != nil {
+		return err
+	}
+	if err := validateRouting(routing, profile.Destinations); err != nil {
+		return err
+	}
 	for name, cfg := range profile.Destinations {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("notification destination name is required")
@@ -65,6 +72,11 @@ func supporterDestinations(profile *config.NotificationConfig, event journal.Not
 	if err := license.AllowNotifications(); err != nil {
 		return nil, err
 	}
+	routing, err := routingForProfile(profile)
+	if err != nil {
+		return nil, err
+	}
+	selected := selectDestinations(routing, profile.Destinations, event)
 	names := make([]string, 0, len(profile.Destinations))
 	for name := range profile.Destinations {
 		names = append(names, name)
@@ -72,6 +84,14 @@ func supporterDestinations(profile *config.NotificationConfig, event journal.Not
 	sort.Strings(names)
 	destinations := make([]journal.NotificationDestination, 0, len(names))
 	for _, name := range names {
+		if !selected[name] {
+			providerType, _ := profile.Destinations[name]["type"].(string)
+			destinations = append(destinations, journal.NotificationDestination{
+				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+				Suppressed: true, Reason: "routing",
+			})
+			continue
+		}
 		providerType, err := destinationType(profile.Destinations[name])
 		if err != nil {
 			return nil, fmt.Errorf("notification destination %q: %w", name, err)
