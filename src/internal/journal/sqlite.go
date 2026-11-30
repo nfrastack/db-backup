@@ -200,6 +200,48 @@ func schemaStatements(postgres bool) []string {
 			UNIQUE (run_id, storage_key, artifact_path)
 		)`, identity),
 		`CREATE INDEX run_artifacts_run_idx ON run_artifacts (run_id, created_at_ns DESC)`,
+		fmt.Sprintf(`CREATE TABLE notification_events (
+			id %s,
+			event_key TEXT NOT NULL UNIQUE,
+			run_id TEXT,
+			event_type TEXT NOT NULL,
+			severity TEXT NOT NULL DEFAULT 'info',
+			job_name TEXT NOT NULL DEFAULT '',
+			engine TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT '',
+			task_id TEXT NOT NULL DEFAULT '',
+			task_seq INTEGER NOT NULL DEFAULT 0,
+			task_kind TEXT NOT NULL DEFAULT '',
+			task_name TEXT NOT NULL DEFAULT '',
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			occurred_at_ns BIGINT NOT NULL,
+			created_at_ns BIGINT NOT NULL
+		)`, identity),
+		fmt.Sprintf(`CREATE TABLE notification_outbox (
+			id %s,
+			event_id BIGINT NOT NULL REFERENCES notification_events (id) ON DELETE CASCADE,
+			channel TEXT NOT NULL,
+			destination_key TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'dead')),
+			attempt_count INTEGER NOT NULL DEFAULT 0,
+			next_attempt_at_ns BIGINT NOT NULL,
+			dedupe_key TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at_ns BIGINT NOT NULL,
+			sent_at_ns BIGINT,
+			UNIQUE (event_id, channel, destination_key, dedupe_key)
+		)`, identity),
+		fmt.Sprintf(`CREATE TABLE notification_attempts (
+			id %s,
+			outbox_id BIGINT NOT NULL REFERENCES notification_outbox (id) ON DELETE CASCADE,
+			attempt INTEGER NOT NULL,
+			status TEXT NOT NULL,
+			error_message TEXT NOT NULL DEFAULT '',
+			duration_ms BIGINT NOT NULL DEFAULT 0,
+			occurred_at_ns BIGINT NOT NULL
+		)`, identity),
+		`CREATE INDEX notification_outbox_due_idx ON notification_outbox (status, next_attempt_at_ns)`,
+		`CREATE INDEX notification_attempts_outbox_idx ON notification_attempts (outbox_id, attempt)`,
 		`CREATE INDEX tool_events_type_time_idx ON tool_events (type, occurred_at_ns DESC)`,
 	}
 }

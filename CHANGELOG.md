@@ -1,4 +1,9 @@
+## 5.3.0dev
+
 ## 5.2.0dev
+
+   ### Added
+     - add notifications output
 
    ### Changed
      - logging changes

@@ -23,6 +23,13 @@ const (
 	StatusCancelled   = "cancelled"
 	StatusTimedOut    = "timed_out"
 	StatusInterrupted = "interrupted"
+
+	EventRunStarted    = "run.started"
+	EventRunSucceeded  = "run.succeeded"
+	EventRunFailed     = "run.failed"
+	EventTaskStarted   = "task.started"
+	EventTaskSucceeded = "task.succeeded"
+	EventTaskFailed    = "task.failed"
 )
 
 var ErrRunState = errors.New("run is not in the expected state")
@@ -132,6 +139,51 @@ type Artifact struct {
 	ToolVersion          string
 	ToolEdition          string
 	CreatedAt            time.Time
+}
+
+type NotificationEvent struct {
+	Key        string
+	RunID      string
+	Type       string
+	Severity   string
+	JobName    string
+	Engine     string
+	Status     string
+	TaskID     string
+	TaskSeq    int
+	TaskKind   string
+	TaskName   string
+	Payload    map[string]any
+	OccurredAt time.Time
+}
+
+type NotificationDestination struct {
+	Channel   string
+	Key       string
+	DedupeKey string
+}
+
+type Notification struct {
+	ID             int64
+	EventID        int64
+	EventKey       string
+	RunID          string
+	Type           string
+	Severity       string
+	JobName        string
+	Engine         string
+	Status         string
+	TaskID         string
+	TaskSeq        int
+	TaskKind       string
+	TaskName       string
+	PayloadJSON    string
+	Channel        string
+	DestinationKey string
+	DedupeKey      string
+	AttemptCount   int
+	NextAttemptAt  time.Time
+	LastError      string
 }
 
 type Store struct {
@@ -834,6 +886,147 @@ func scanArtifact(row scanner) (Artifact, error) {
 	}
 	artifact.CreatedAt = time.Unix(0, createdAt).UTC()
 	return artifact, nil
+}
+
+func (s *Store) EnqueueNotification(ctx context.Context, event NotificationEvent, destinations []NotificationDestination) error {
+	if event.Key == "" || event.Type == "" {
+		return errors.New("notification event key and type are required")
+	}
+	if event.OccurredAt.IsZero() {
+		event.OccurredAt = time.Now().UTC()
+	}
+	if event.Severity == "" {
+		event.Severity = "info"
+	}
+	payload, err := encodePayload(event.Payload)
+	if err != nil {
+		return fmt.Errorf("encode notification payload: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin enqueue notification: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_events
+		(event_key, run_id, event_type, severity, job_name, engine, status,
+		 task_id, task_seq, task_kind, task_name, payload_json, occurred_at_ns, created_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (event_key) DO NOTHING`),
+		event.Key, event.RunID, event.Type, event.Severity, event.JobName, event.Engine,
+		event.Status, event.TaskID, event.TaskSeq, event.TaskKind, event.TaskName,
+		payload, event.OccurredAt.UTC().UnixNano(), now.UnixNano())
+	if err != nil {
+		return fmt.Errorf("record notification event: %w", err)
+	}
+	var eventID int64
+	if err := tx.QueryRowContext(ctx, rebind(s.dialect, `SELECT id FROM notification_events WHERE event_key = ?`), event.Key).Scan(&eventID); err != nil {
+		return fmt.Errorf("read notification event: %w", err)
+	}
+	for _, destination := range destinations {
+		if destination.Channel == "" {
+			return errors.New("notification destination channel is required")
+		}
+		_, err := tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_outbox
+			(event_id, channel, destination_key, status, attempt_count, next_attempt_at_ns, dedupe_key, created_at_ns)
+			VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)
+			ON CONFLICT (event_id, channel, destination_key, dedupe_key) DO NOTHING`),
+			eventID, destination.Channel, destination.Key, now.UnixNano(), destination.DedupeKey, now.UnixNano())
+		if err != nil {
+			return fmt.Errorf("enqueue notification destination: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit enqueue notification: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) ([]Notification, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.query(ctx, `SELECT
+		o.id, o.event_id, e.event_key, e.run_id, e.event_type, e.severity, e.job_name, e.engine, e.status,
+		e.task_id, e.task_seq, e.task_kind, e.task_name, e.payload_json,
+		o.channel, o.destination_key, o.dedupe_key, o.attempt_count, o.next_attempt_at_ns, o.last_error
+		FROM notification_outbox o JOIN notification_events e ON e.id = o.event_id
+		WHERE o.status IN ('queued', 'failed') AND o.next_attempt_at_ns <= ?
+		ORDER BY o.next_attempt_at_ns, o.id LIMIT ?`, now.UTC().UnixNano(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list due notifications: %w", err)
+	}
+	defer rows.Close()
+	var notifications []Notification
+	for rows.Next() {
+		var notification Notification
+		var runID sql.NullString
+		var nextAttemptAt int64
+		if err := rows.Scan(
+			&notification.ID, &notification.EventID, &notification.EventKey, &runID, &notification.Type,
+			&notification.Severity, &notification.JobName, &notification.Engine, &notification.Status,
+			&notification.TaskID, &notification.TaskSeq, &notification.TaskKind, &notification.TaskName,
+			&notification.PayloadJSON, &notification.Channel, &notification.DestinationKey,
+			&notification.DedupeKey, &notification.AttemptCount, &nextAttemptAt, &notification.LastError,
+		); err != nil {
+			return nil, fmt.Errorf("scan notification: %w", err)
+		}
+		notification.RunID = runID.String
+		notification.NextAttemptAt = time.Unix(0, nextAttemptAt).UTC()
+		notifications = append(notifications, notification)
+	}
+	return notifications, rows.Err()
+}
+
+func (s *Store) StartNotificationAttempt(ctx context.Context, notificationID int64) (int, error) {
+	var attempt int
+	err := s.queryRow(ctx, `UPDATE notification_outbox
+		SET status = 'sending', attempt_count = attempt_count + 1
+		WHERE id = ? AND status IN ('queued', 'failed') RETURNING attempt_count`, notificationID).Scan(&attempt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrRunState
+	}
+	if err != nil {
+		return 0, fmt.Errorf("start notification attempt: %w", err)
+	}
+	return attempt, nil
+}
+
+func (s *Store) FinishNotificationAttempt(ctx context.Context, notificationID int64, attempt int, status, message string, duration time.Duration, nextAttemptAt time.Time) error {
+	if status != "sent" && status != "failed" && status != "dead" {
+		return fmt.Errorf("invalid notification delivery status %q", status)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin finish notification attempt: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	if status == "sent" {
+		_, err = tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_outbox
+			SET status = 'sent', last_error = '', sent_at_ns = ? WHERE id = ?`), now.UnixNano(), notificationID)
+	} else {
+		if nextAttemptAt.IsZero() {
+			nextAttemptAt = now
+		}
+		_, err = tx.ExecContext(ctx, rebind(s.dialect, `UPDATE notification_outbox
+			SET status = ?, last_error = ?, next_attempt_at_ns = ? WHERE id = ?`),
+			status, message, nextAttemptAt.UTC().UnixNano(), notificationID)
+	}
+	if err != nil {
+		return fmt.Errorf("finish notification attempt: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO notification_attempts
+		(outbox_id, attempt, status, error_message, duration_ms, occurred_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?)`),
+		notificationID, attempt, status, message, duration.Milliseconds(), now.UnixNano())
+	if err != nil {
+		return fmt.Errorf("record notification attempt: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit finish notification attempt: %w", err)
+	}
+	return nil
 }
 
 type scanner interface {
