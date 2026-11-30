@@ -1146,7 +1146,7 @@ func (s *Store) RecoverStaleNotifications(ctx context.Context, staleBefore time.
 	return s.recoverStaleNotifications(ctx, staleBefore, maxAttempts, "", nil)
 }
 
-func (s *Store) RecoverStaleNotificationsWithPolicy(ctx context.Context, staleBefore time.Time, maxAttempts int, policy func(string) int) (int, error) {
+func (s *Store) RecoverStaleNotificationsWithPolicy(ctx context.Context, staleBefore time.Time, maxAttempts int, policy func(string) (time.Time, int)) (int, error) {
 	return s.recoverStaleNotifications(ctx, staleBefore, maxAttempts, "", policy)
 }
 
@@ -1154,16 +1154,15 @@ func (s *Store) RecoverStaleNotificationsForJob(ctx context.Context, jobName str
 	return s.recoverStaleNotifications(ctx, staleBefore, maxAttempts, jobName, nil)
 }
 
-func (s *Store) recoverStaleNotifications(ctx context.Context, staleBefore time.Time, maxAttempts int, jobFilter string, policy func(string) int) (int, error) {
+func (s *Store) recoverStaleNotifications(ctx context.Context, staleBefore time.Time, maxAttempts int, jobFilter string, policy func(string) (time.Time, int)) (int, error) {
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
-	rows, err := s.query(ctx, `SELECT o.id, o.attempt_count, e.job_name
+	rows, err := s.query(ctx, `SELECT o.id, o.attempt_count, e.job_name, a.occurred_at_ns
 		FROM notification_outbox o
 		JOIN notification_events e ON e.id = o.event_id
 		LEFT JOIN notification_attempts a ON a.outbox_id = o.id AND a.attempt = o.attempt_count
-		WHERE o.status = 'sending' AND (a.occurred_at_ns IS NULL OR a.occurred_at_ns <= ?)
-		AND (? = '' OR e.job_name = ?)`, staleBefore.UTC().UnixNano(), jobFilter, jobFilter)
+		WHERE o.status = 'sending' AND (? = '' OR e.job_name = ?)`, jobFilter, jobFilter)
 	if err != nil {
 		return 0, fmt.Errorf("list stale notifications: %w", err)
 	}
@@ -1175,9 +1174,19 @@ func (s *Store) recoverStaleNotifications(ctx context.Context, staleBefore time.
 	var stale []staleNotification
 	for rows.Next() {
 		var item staleNotification
-		if err := rows.Scan(&item.id, &item.attempt, &item.jobName); err != nil {
+		var occurredAt sql.NullInt64
+		if err := rows.Scan(&item.id, &item.attempt, &item.jobName, &occurredAt); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("scan stale notification: %w", err)
+		}
+		itemStaleBefore := staleBefore
+		if policy != nil {
+			if configuredBefore, _ := policy(item.jobName); !configuredBefore.IsZero() {
+				itemStaleBefore = configuredBefore
+			}
+		}
+		if occurredAt.Valid && occurredAt.Int64 > itemStaleBefore.UnixNano() {
+			continue
 		}
 		stale = append(stale, item)
 	}
@@ -1200,7 +1209,7 @@ func (s *Store) recoverStaleNotifications(ctx context.Context, staleBefore time.
 		nextAttemptAt := now.UnixNano()
 		itemMaxAttempts := maxAttempts
 		if policy != nil {
-			if configured := policy(item.jobName); configured > 0 {
+			if _, configured := policy(item.jobName); configured > 0 {
 				itemMaxAttempts = configured
 			}
 		}

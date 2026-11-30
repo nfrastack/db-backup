@@ -25,16 +25,16 @@ func Drain(ctx context.Context, journalCfg journal.Config, resolver ProfileResol
 		return 0, err
 	}
 	defer store.Close()
-	recovered, err := store.RecoverStaleNotificationsWithPolicy(ctx, time.Now().Add(-5*time.Minute), 10, func(jobName string) int {
+	recovered, err := store.RecoverStaleNotificationsWithPolicy(ctx, time.Now().Add(-5*time.Minute), 10, func(jobName string) (time.Time, int) {
 		profile := resolver(jobName)
 		if profile == nil {
-			return 10
+			return time.Time{}, 10
 		}
-		maxAttempts, _, err := deliveryPolicy(profile)
+		maxAttempts, staleAfter, err := deliveryPolicy(profile)
 		if err != nil {
-			return 10
+			return time.Time{}, 10
 		}
-		return maxAttempts
+		return time.Now().Add(-staleAfter), maxAttempts
 	})
 	if err != nil {
 		return 0, err
