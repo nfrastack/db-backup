@@ -1,3 +1,10 @@
+## dev
+
+   ### Changed
+     - dump modifications
+       - (mysql) write empty blobs as empty string instead of bare 0x
+
+
 ## 5.1.1 2026-12-01 <code at nfrastack dot com>
 
    ### Added

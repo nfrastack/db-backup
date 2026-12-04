@@ -874,7 +874,11 @@ func (d *Dumper) streamRows(w io.Writer, q querier, dbName, table string, insert
 			case []byte:
 				scanType := colTypes[i].DatabaseTypeName()
 				if isBlobType(scanType) && !d.RawBlobs {
-					fmt.Fprintf(&sb, "0x%x", v)
+					if len(v) == 0 {
+						sb.WriteString("''")
+					} else {
+						fmt.Fprintf(&sb, "0x%x", v)
+					}
 				} else if isBlobType(scanType) {
 					sb.WriteString("'" + escapeBlob(v) + "'")
 				} else {
