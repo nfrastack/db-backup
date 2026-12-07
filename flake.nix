@@ -5,7 +5,7 @@
 
   outputs = { self, nixpkgs }:
     let
-      version = "5.1.2b";
+      version = "5.1.2";
 
       goVersion = "1.27.4";
       goMajorMinor = nixpkgs.lib.versions.majorMinor goVersion;
