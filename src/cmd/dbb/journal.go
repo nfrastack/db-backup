@@ -243,9 +243,7 @@ func cmdJournalSupport(args []string) int {
 	}
 	if *format == "text" {
 		fmt.Fprintf(os.Stdout, "Run: %s\nJob: %s\nStatus: %s\nTool: %s\n", run.ID, run.JobName, run.Status, run.ToolVersion)
-		for _, task := range summary.Tasks {
-			fmt.Fprintf(os.Stdout, "%02d %-16s %-12s %dms %s\n", task.Sequence, task.TaskID, task.Status, task.DurationMS, task.ErrorCategory)
-		}
+		printSupportTaskTable(summary.Tasks)
 		return 0
 	}
 	data, err := json.MarshalIndent(summary, "", "  ")
@@ -598,6 +596,92 @@ type runStatusOutput struct {
 	Events    []journal.Event    `json:"events,omitempty"`
 }
 
+func splitJournalTaskID(id string) (phase, db string) {
+	if i := strings.Index(id, "@"); i >= 0 {
+		return id[:i], id[i+1:]
+	}
+	return id, ""
+}
+
+func groupJournalTasks[T any](items []T, taskID func(T) string) (order []string, groups map[string][]T) {
+	groups = make(map[string][]T)
+	for _, item := range items {
+		_, db := splitJournalTaskID(taskID(item))
+		if _, ok := groups[db]; !ok {
+			order = append(order, db)
+		}
+		groups[db] = append(groups[db], item)
+	}
+	return order, groups
+}
+
+func journalTaskTableHeader() {
+	fmt.Fprintf(os.Stdout, "%-4s %-16s %-12s %-10s %s\n", "SEQ", "TASK", "STATUS", "DURATION", "ERROR")
+}
+
+func journalTaskRow(task journal.Task) {
+	duration := "-"
+	if !task.StartedAt.IsZero() && !task.FinishedAt.IsZero() {
+		duration = task.FinishedAt.Sub(task.StartedAt).Round(time.Millisecond).String()
+	}
+	errorText := task.ErrorCategory
+	if task.ErrorMessage != "" {
+		if errorText != "" {
+			errorText += ": "
+		}
+		errorText += task.ErrorMessage
+	}
+	phase, _ := splitJournalTaskID(task.TaskID)
+	fmt.Fprintf(os.Stdout, "%02d  %-16s %-12s %-10s %s\n", task.TaskSeq, phase, task.Status, duration, errorText)
+}
+
+func printSupportTaskRow(task supportTask) {
+	phase, _ := splitJournalTaskID(task.TaskID)
+	fmt.Fprintf(os.Stdout, "%02d %-16s %-12s %dms %s\n", task.Sequence, phase, task.Status, task.DurationMS, task.ErrorCategory)
+}
+
+func printSupportTaskTable(tasks []supportTask) {
+	order, groups := groupJournalTasks(tasks, func(t supportTask) string { return t.TaskID })
+	if len(order) == 1 && order[0] == "" {
+		for _, task := range tasks {
+			printSupportTaskRow(task)
+		}
+		return
+	}
+	for _, db := range order {
+		label := db
+		if label == "" {
+			label = "default"
+		}
+		fmt.Fprintf(os.Stdout, "\n%s:\n", label)
+		for _, task := range groups[db] {
+			printSupportTaskRow(task)
+		}
+	}
+}
+
+func printJournalTaskTable(tasks []journal.Task) {
+	order, groups := groupJournalTasks(tasks, func(t journal.Task) string { return t.TaskID })
+	if len(order) == 1 && order[0] == "" {
+		journalTaskTableHeader()
+		for _, task := range tasks {
+			journalTaskRow(task)
+		}
+		return
+	}
+	for _, db := range order {
+		label := db
+		if label == "" {
+			label = "default"
+		}
+		fmt.Fprintf(os.Stdout, "\n%s:\n", label)
+		journalTaskTableHeader()
+		for _, task := range groups[db] {
+			journalTaskRow(task)
+		}
+	}
+}
+
 func cmdJournalRun(runID string, args []string) int {
 	fs := flag.NewFlagSet("journal "+runID, flag.ExitOnError)
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
@@ -682,21 +766,7 @@ func cmdJournalRun(runID string, args []string) int {
 	}
 	if len(tasks) > 0 {
 		fmt.Fprintln(os.Stdout, "\nTASKS")
-		fmt.Fprintf(os.Stdout, "%-4s %-16s %-12s %-10s %s\n", "SEQ", "TASK", "STATUS", "DURATION", "ERROR")
-		for _, task := range tasks {
-			duration := "-"
-			if !task.StartedAt.IsZero() && !task.FinishedAt.IsZero() {
-				duration = task.FinishedAt.Sub(task.StartedAt).Round(time.Millisecond).String()
-			}
-			errorText := task.ErrorCategory
-			if task.ErrorMessage != "" {
-				if errorText != "" {
-					errorText += ": "
-				}
-				errorText += task.ErrorMessage
-			}
-			fmt.Fprintf(os.Stdout, "%02d  %-16s %-12s %-10s %s\n", task.TaskSeq, task.TaskID, task.Status, duration, errorText)
-		}
+		printJournalTaskTable(tasks)
 	}
 	if len(artifacts) > 0 {
 		fmt.Fprintln(os.Stdout, "\nARTIFACTS")
