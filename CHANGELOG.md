@@ -1,4 +1,21 @@
-## 5.2.0dev
+## dev
+
+   ### Changed
+     - fail backups when sidecar storage fails while retaining the intended artifact metadata in the journal
+     - logging changes
+       - keep log_events, log_progress, log.task_events, and log.task_progress as deprecated aliases until 5.4
+       - move task logging options under log.events and log.progress globally, in defaults, and per job
+
+   ### Added
+     - add advanced history lookup (supporter)
+     - add container task logging environment options
+     - add execution journal
+     - add internal job tracing
+     - add structured run tasks and toggleable task event/progress logging
+     - add journal run history, run reports, and export commands
+     - add run and artifact export in text, JSON, and CSV formats
+     - add redacted support summaries full event export (supporter)
+     - mirror sidecar metadata, hashes, and checksums into the journal
 
 
 ## 5.1.2 2026-12-07 <code at nfrastack dot com>
@@ -17,21 +34,11 @@
        - (postgres) explicit table REPACK with preflight (supporter)
 
    ### Changed
-     - fail backups when sidecar storage fails while retaining the intended artifact metadata in the journal
-     - logging changes
-       - keep log_events, log_progress, log.task_events, and log.task_progress as deprecated aliases until 5.4
-       - move task logging options under log.events and log.progress globally, in defaults, and per job
-
-   ### Added
-     - add advanced history lookup (supporter)
-     - add container task logging environment options
-     - add execution journal
-     - add internal job tracing
-     - add structured run tasks and toggleable task event/progress logging
-     - add journal status, history, and export commands
-     - add run and artifact export in text, JSON, and CSV formats
-     - add redacted support summaries full event export (supporter)
-     - mirror sidecar metadata, hashes, and checksums into the journal
+     - dump modifications
+       - (postgres) exclude extension owned event triggers
+       - (postgres) handle event triggers containing WHEN TAG
+       - (postgres) preserve timescaledb catalog data and restore mode for hypertables and continuous aggregates
+       - (postgres) skip COPY on empty tables with zero colums
 
 ## 5.1.0 2026-11-27 <code at nfrastack dot com>
 
