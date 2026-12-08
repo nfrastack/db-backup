@@ -7,6 +7,8 @@ package journal
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,8 +21,46 @@ type BufferedLog struct {
 	Fields     map[string]string
 }
 
-const maxBufferedLogEntries = 2000
-const maxBufferedLogRuns = 128
+const maxBufferedLogEntries = 10000
+const maxBufferedLogRuns = 64
+
+const DefaultTraceRetention = 72 * time.Hour
+
+var traceRetention = DefaultTraceRetention
+var traceRetentionMu sync.RWMutex
+
+func SetTraceRetention(d time.Duration) {
+	traceRetentionMu.Lock()
+	defer traceRetentionMu.Unlock()
+	traceRetention = d
+}
+
+func traceRetentionCutoff() (time.Time, bool) {
+	traceRetentionMu.RLock()
+	defer traceRetentionMu.RUnlock()
+	if traceRetention <= 0 {
+		return time.Time{}, false
+	}
+	return time.Now().UTC().Add(-traceRetention), true
+}
+
+var historyRetention time.Duration
+var historyRetentionMu sync.RWMutex
+
+func SetHistoryRetention(d time.Duration) {
+	historyRetentionMu.Lock()
+	defer historyRetentionMu.Unlock()
+	historyRetention = d
+}
+
+func historyRetentionCutoff() (time.Time, bool) {
+	historyRetentionMu.RLock()
+	defer historyRetentionMu.RUnlock()
+	if historyRetention <= 0 {
+		return time.Time{}, false
+	}
+	return time.Now().UTC().Add(-historyRetention), true
+}
 
 var runLogMu sync.Mutex
 var runLogBuf = make(map[string][]BufferedLog)
@@ -63,6 +103,73 @@ func takeBufferedLogs(runID string) []BufferedLog {
 		}
 	}
 	return buf
+}
+
+var prunableLogLevels = map[string]bool{"trace": true, "debug": true, "info": true}
+
+func pruneOldLogEvents(ctx context.Context, db *sql.DB, dialect Dialect) {
+	cutoff, ok := traceRetentionCutoff()
+	if !ok {
+		return
+	}
+	rows, err := db.QueryContext(ctx, rebind(dialect, `SELECT run_id, sequence, payload_json FROM run_events WHERE type = 'log' AND occurred_at_ns < ? ORDER BY sequence LIMIT 5000`), cutoff.UTC().UnixNano())
+	if err != nil {
+		return
+	}
+	byRun := make(map[string][]any)
+	for rows.Next() {
+		var runID string
+		var sequence int64
+		var payload string
+		if err := rows.Scan(&runID, &sequence, &payload); err != nil {
+			continue
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+			continue
+		}
+		level, _ := decoded["level"].(string)
+		if prunableLogLevels[strings.ToLower(level)] {
+			byRun[runID] = append(byRun[runID], sequence)
+		}
+	}
+	rows.Close()
+	for runID, drop := range byRun {
+		placeholders := make([]string, len(drop))
+		for i := range drop {
+			placeholders[i] = "?"
+		}
+		args := append([]any{runID}, drop...)
+		_, _ = db.ExecContext(ctx, rebind(dialect, `DELETE FROM run_events WHERE run_id = ? AND sequence IN (`+strings.Join(placeholders, ",")+`)`), args...)
+	}
+}
+
+func pruneOldRuns(ctx context.Context, db *sql.DB, dialect Dialect) {
+	cutoff, ok := historyRetentionCutoff()
+	if !ok {
+		return
+	}
+	rows, err := db.QueryContext(ctx, rebind(dialect, `SELECT id FROM runs WHERE finished_at_ns IS NOT NULL AND finished_at_ns < ? ORDER BY finished_at_ns LIMIT 500`), cutoff.UTC().UnixNano())
+	if err != nil {
+		return
+	}
+	var ids []any
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	for _, id := range ids {
+		for _, table := range []string{"run_events", "run_tasks", "run_artifacts"} {
+			if _, err := db.ExecContext(ctx, rebind(dialect, "DELETE FROM "+table+" WHERE run_id = ?"), id); err != nil {
+				break
+			}
+		}
+		_, _ = db.ExecContext(ctx, rebind(dialect, `DELETE FROM runs WHERE id = ?`), id)
+	}
 }
 
 func flushBufferedLogsTx(ctx context.Context, tx *sql.Tx, dialect Dialect, runID string) error {

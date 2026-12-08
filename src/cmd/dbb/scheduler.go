@@ -43,6 +43,7 @@ func cmdScheduler(args []string) int {
 		log.Error("scheduler", fmt.Sprintf("config: %v", err))
 		return 1
 	}
+	applyDerivedJournalRetention(cfg)
 
 	if *concurrency > 0 {
 		cfg.Concurrency = *concurrency

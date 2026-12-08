@@ -264,12 +264,8 @@ func (s *Store) FinishRun(ctx context.Context, runID, status, category, message 
 		takeBufferedLogs(runID)
 		return ErrRunState
 	}
-	if status != StatusSucceeded {
-		if err := flushBufferedLogsTx(ctx, tx, s.dialect, runID); err != nil {
-			return fmt.Errorf("flush buffered logs: %w", err)
-		}
-	} else {
-		takeBufferedLogs(runID)
+	if err := flushBufferedLogsTx(ctx, tx, s.dialect, runID); err != nil {
+		return fmt.Errorf("flush buffered logs: %w", err)
 	}
 	payload, err := encodePayload(map[string]any{"category": category, "message": message})
 	if err != nil {
@@ -281,6 +277,8 @@ func (s *Store) FinishRun(ctx context.Context, runID, status, category, message 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit finish run: %w", err)
 	}
+	pruneOldLogEvents(ctx, s.db, s.dialect)
+	pruneOldRuns(ctx, s.db, s.dialect)
 	return nil
 }
 

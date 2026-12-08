@@ -246,14 +246,56 @@ const (
 )
 
 type JournalConfig struct {
-	Type    string  `yaml:"type"`
-	DSN     string  `yaml:"dsn,omitempty"`
-	Enabled *bool   `yaml:"enabled,omitempty"`
-	Capture *string `yaml:"capture,omitempty"`
+	Type             string  `yaml:"type"`
+	DSN              string  `yaml:"dsn,omitempty"`
+	Enabled          *bool   `yaml:"enabled,omitempty"`
+	Capture          *string `yaml:"capture,omitempty"`
+	Retention        *string `yaml:"retention,omitempty"`
+	HistoryRetention *string `yaml:"history_retention,omitempty"`
 }
 
 type JobJournalConfig struct {
 	Capture *string `yaml:"capture,omitempty"`
+}
+
+func MaxJobWithin(jobs []JobConfig) time.Duration {
+	var best time.Duration
+	for i := range jobs {
+		r := jobs[i].Retention
+		if r == nil || r.Within == "" {
+			continue
+		}
+		if d, err := ParseRetention(r.Within); err == nil && d > best {
+			best = d
+		}
+	}
+	return best
+}
+
+func (c *Config) JournalTraceRetention(fallback time.Duration) time.Duration {
+	if c != nil && c.Journal != nil && c.Journal.Retention != nil && *c.Journal.Retention != "" {
+		if d, err := ParseRetention(*c.Journal.Retention); err == nil {
+			return d
+		}
+	}
+	best := fallback
+	if c != nil {
+		if derived := MaxJobWithin(c.Jobs); derived > 0 {
+			best = derived
+		}
+	}
+	return best
+}
+
+func (c *Config) JournalHistoryRetention() (time.Duration, bool) {
+	if c == nil || c.Journal == nil || c.Journal.HistoryRetention == nil || *c.Journal.HistoryRetention == "" {
+		return 0, false
+	}
+	d, err := ParseRetention(*c.Journal.HistoryRetention)
+	if err != nil || d <= 0 {
+		return 0, false
+	}
+	return d, true
 }
 
 type StartupConfig struct {

@@ -187,6 +187,7 @@ func cmdDump(args []string) int {
 			fmt.Fprintf(os.Stderr, "ERROR: config: %v\n", err)
 			return 1
 		}
+		applyDerivedJournalRetention(cfg)
 
 		if len(fs.Args()) > 0 {
 			jobName := fs.Arg(0)

@@ -13,7 +13,10 @@
      - add internal job tracing
      - add structured run tasks and toggleable task event/progress logging
      - add journal run history, run reports (exact or prefix run id), and export commands
-     - add limits for capturing job data to journal.capture - default `warn`) - buffer below-floor detail and flush when run fails
+     - add `journal.capture` (default `warn`)
+     - add `journal.retention` (trace detail default to longest job `retention.within`)
+     - add `journal.history_retention`
+     - add sub floor trace flush on finish and prune after retention
      - add run and artifact export in text, JSON, and CSV formats
      - add redacted support summaries full event export (supporter)
      - mirror sidecar metadata, hashes, and checksums into the journal

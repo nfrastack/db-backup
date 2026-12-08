@@ -19,12 +19,25 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/log"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
 )
 
 type historyFilter = journal.HistoryFilter
+
+func applyDerivedJournalRetention(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	if cfg.Journal != nil && cfg.Journal.Retention != nil {
+		return
+	}
+	if d := config.MaxJobWithin(cfg.Jobs); d > 0 {
+		journal.SetTraceRetention(d)
+	}
+}
 
 func logField(fields []any, key string) string {
 	for i := 0; i+1 < len(fields); i += 2 {

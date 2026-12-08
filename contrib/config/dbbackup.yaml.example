@@ -22,8 +22,10 @@ log:
 
 # Execution journal backing `dbb status` and `dbb journal`.
 # journal:
-#   enabled: true   # set false to disable run history and log capture
-#   capture: warn   # persist job records at this level and up: trace|debug|info|warn|error|none
+#   enabled: true           # set false to disable run history and log capture
+#   capture: warn           # persist log records at this level and up: trace|debug|info|warn|error|none
+#   retention: 72h          # keep sub-floor trace detail; defaults to longest job retention.within
+#   history_retention:      # age out whole runs after this long (e.g. 8760h); unset keeps everything
 
 # License (optional to activate supported feature set - omit for the Community edition)
 # license:
