@@ -531,7 +531,14 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 	startedTasks := make(map[string]bool)
 	finishedTasks := make(map[string]bool)
 	var taskMu sync.Mutex
+	phaseTaskID := func(phase string) string {
+		if dbName == "" {
+			return phase
+		}
+		return phase + "@" + dbName
+	}
 	emitTask := func(action, taskID, status, category, message string) {
+		taskID = phaseTaskID(taskID)
 		if taskSeqByID[taskID] == 0 {
 			return
 		}
@@ -560,6 +567,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		emitTask("finish", taskID, status, category, message)
 	}
 	addTask := func(taskID string, seq int, name string) {
+		taskID = phaseTaskID(taskID)
 		taskSeqByID[taskID] = seq
 		taskNameByID[taskID] = name
 		emitTaskEvent(job, TaskEvent{
@@ -636,8 +644,8 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		prog.setTable(db, table)
 		if taskProgressEnabled(job) {
 			emitTaskEvent(job, TaskEvent{
-				Action: "progress", RunID: job.RunID, TaskID: "dump", TaskSeq: taskSeqByID["dump"],
-				Kind: "phase", Name: taskNameByID["dump"], Status: "running", Attempt: 1,
+				Action: "progress", RunID: job.RunID, TaskID: phaseTaskID("dump"), TaskSeq: taskSeqByID[phaseTaskID("dump")],
+				Kind: "phase", Name: taskNameByID[phaseTaskID("dump")], Status: "running", Attempt: 1,
 				OccurredAt: time.Now().UTC(), Message: db + "." + table,
 			})
 		}
