@@ -100,6 +100,7 @@ type JobConfig struct {
 	Hooks                *HooksConfig        `yaml:"hooks"`
 	LogLevel             string              `yaml:"log_level"`
 	Log                  *JobLogConfig       `yaml:"log,omitempty"`
+	Journal              *JobJournalConfig   `yaml:"journal,omitempty"`
 	LogEvents            *bool               `yaml:"log_events,omitempty"`
 	LogProgress          *bool               `yaml:"log_progress,omitempty"`
 	LogPath              string              `yaml:"log_path,omitempty"`

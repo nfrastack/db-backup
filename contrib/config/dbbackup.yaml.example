@@ -20,6 +20,11 @@ log:
   timings: true          # output timing="dump=... total=..." field (default true)
   size: bytes            # size= format: bytes|bytes_human|kb|kb_human|mb|mb_human|gb|gb_human|tb|tb_human
 
+# Execution journal backing `dbb status` and `dbb journal`.
+# journal:
+#   enabled: true   # set false to disable run history and log capture
+#   capture: warn   # persist job records at this level and up: trace|debug|info|warn|error|none
+
 # License (optional to activate supported feature set - omit for the Community edition)
 # license:
 #   file: /etc/db-backup.lic   # path or env://

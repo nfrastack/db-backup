@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -19,7 +20,10 @@ type Config struct {
 	StateDir string
 	DSN      string
 	ReadOnly bool
+	Disabled bool
 }
+
+var ErrJournalDisabled = errors.New("journal is disabled")
 
 type Dialect interface {
 	Name() string
@@ -32,6 +36,9 @@ func Open(stateDir string) (*Store, error) {
 }
 
 func OpenConfig(cfg Config) (*Store, error) {
+	if cfg.Disabled {
+		return nil, ErrJournalDisabled
+	}
 	db, dialect, err := OpenDB(cfg)
 	if err != nil {
 		return nil, err

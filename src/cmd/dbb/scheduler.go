@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -83,10 +84,17 @@ func cmdScheduler(args []string) int {
 
 	journalStore, err := journal.OpenConfig(globalJournalConfig)
 	if err != nil {
-		log.Error("scheduler", "execution journal open failed", "error", err.Error())
-		return 1
+		if errors.Is(err, journal.ErrJournalDisabled) {
+			log.Warn("scheduler", "execution journal disabled, continuing without run history")
+			journalStore = nil
+		} else {
+			log.Error("scheduler", "execution journal open failed", "error", err.Error())
+			return 1
+		}
 	}
-	defer journalStore.Close()
+	if journalStore != nil {
+		defer journalStore.Close()
+	}
 
 	run := func(job config.JobConfig) error {
 		return runner.Run(ctx, job, "scheduled")

@@ -26,7 +26,70 @@ import (
 
 type historyFilter = journal.HistoryFilter
 
+func logField(fields []any, key string) string {
+	for i := 0; i+1 < len(fields); i += 2 {
+		k, ok := fields[i].(string)
+		if !ok || k != key {
+			continue
+		}
+		if s, ok := fields[i+1].(string); ok {
+			return s
+		}
+		return fmt.Sprintf("%v", fields[i+1])
+	}
+	return ""
+}
+
+func recordJournalLog(level log.Level, action, msg string, fields []any) {
+	if globalJournalConfig.Disabled {
+		return
+	}
+	for i := 0; i+1 < len(fields); i += 2 {
+		if k, ok := fields[i].(string); ok && k == "journal" {
+			if skip, ok := fields[i+1].(bool); ok && !skip {
+				return
+			}
+			break
+		}
+	}
+	runID := logField(fields, "run_id")
+	if runID == "" {
+		return
+	}
+	floor := runner.CaptureFloorForJob(logField(fields, "job"))
+	if floor == log.LevelNone {
+		return
+	}
+	flat := make(map[string]string, len(fields)/2)
+	for i := 0; i+1 < len(fields); i += 2 {
+		if k, ok := fields[i].(string); ok {
+			flat[k] = fmt.Sprintf("%v", fields[i+1])
+		}
+	}
+	entry := journal.BufferedLog{
+		OccurredAt: time.Now().UTC(),
+		Level:      strings.ToLower(level.String()),
+		Action:     action,
+		Message:    msg,
+		Fields:     flat,
+	}
+	if level >= floor {
+		store, err := journal.OpenConfig(globalJournalConfig)
+		if err != nil {
+			return
+		}
+		defer store.Close()
+		_ = store.AppendEvent(context.Background(), runID, "log", "logger", entry.OccurredAt,
+			map[string]any{"level": entry.Level, "action": entry.Action, "message": entry.Message, "fields": entry.Fields})
+		return
+	}
+	journal.BufferRunLog(runID, entry)
+}
+
 func recordJournalTask(event runner.TaskEvent) {
+	if globalJournalConfig.Disabled {
+		return
+	}
 	store, err := journal.OpenConfig(globalJournalConfig)
 	if err != nil {
 		log.Warn("backup", "execution journal task open failed", "error", err.Error())
@@ -58,6 +121,9 @@ func recordJournalTask(event runner.TaskEvent) {
 }
 
 func recordJournalArtifact(event runner.ArtifactEvent) {
+	if globalJournalConfig.Disabled {
+		return
+	}
 	if event.Sidecar == nil || len(event.SidecarData) == 0 {
 		return
 	}

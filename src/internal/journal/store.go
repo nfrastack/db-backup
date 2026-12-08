@@ -261,7 +261,15 @@ func (s *Store) FinishRun(ctx context.Context, runID, status, category, message 
 		return fmt.Errorf("check finish run: %w", err)
 	}
 	if affected != 1 {
+		takeBufferedLogs(runID)
 		return ErrRunState
+	}
+	if status != StatusSucceeded {
+		if err := flushBufferedLogsTx(ctx, tx, s.dialect, runID); err != nil {
+			return fmt.Errorf("flush buffered logs: %w", err)
+		}
+	} else {
+		takeBufferedLogs(runID)
 	}
 	payload, err := encodePayload(map[string]any{"category": category, "message": message})
 	if err != nil {

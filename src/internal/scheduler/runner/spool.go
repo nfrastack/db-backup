@@ -22,13 +22,13 @@ func checkSpoolSpace(job config.JobConfig) {
 	switch {
 	case info.Tmpfs && info.FreeBytes < storage.TempLowSpaceFloor:
 		JLog(log.LevelWarn, job, "spool directory is on tmpfs with little free space - large backups may exhaust memory and fail",
-			"status", "warn", "step", "spool", "dir", dir, "free", free)
+			"status", "warn", "step", "spool", "dir", dir, "free", free, "journal", false)
 	case info.Tmpfs:
 		JLog(log.LevelWarn, job, "spool directory is on tmpfs (RAM backed) - very large backups may exhaust memory",
-			"status", "warn", "step", "spool", "dir", dir, "free", free)
+			"status", "warn", "step", "spool", "dir", dir, "free", free, "journal", false)
 	case info.FreeBytes < storage.TempLowSpaceFloor:
 		JLog(log.LevelWarn, job, "spool directory is low on free space - large backups may fail",
-			"status", "warn", "step", "spool", "dir", dir, "free", free)
+			"status", "warn", "step", "spool", "dir", dir, "free", free, "journal", false)
 	}
 }
 

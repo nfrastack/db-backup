@@ -39,6 +39,9 @@ func Open(stateDir string) (*Store, error) {
 }
 
 func OpenConfig(cfg journal.Config) (*Store, error) {
+	if cfg.Disabled {
+		return nil, journal.ErrJournalDisabled
+	}
 	db, dialect, err := journal.OpenDB(cfg)
 	if err != nil {
 		return nil, err

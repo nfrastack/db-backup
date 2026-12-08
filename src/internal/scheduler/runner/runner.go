@@ -127,6 +127,9 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 	if job.RunID == "" {
 		job.RunID = RandomID(4)
 	}
+	if job.Journal != nil && job.Journal.Capture != nil {
+		SetCaptureJob(job.Name, *job.Journal.Capture)
+	}
 
 	if stale, age := versionPkg.StaleDevBuild(time.Now()); stale {
 		JLog(log.LevelWarn, job,
@@ -1105,6 +1108,54 @@ func SetOutcomeSink(f OutcomeSink) { recordOutcome = f }
 func SetArtifactSink(f ArtifactSink) { artifactSink = f }
 
 func SetTaskSink(f TaskSink) { taskSink = f }
+
+var captureMu sync.RWMutex
+var captureDefault = log.LevelWarn
+var captureFloors = make(map[string]log.Level)
+
+func parseCaptureLevel(s string) log.Level {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "trace":
+		return log.LevelTrace
+	case "debug":
+		return log.LevelDebug
+	case "info":
+		return log.LevelInfo
+	case "error":
+		return log.LevelError
+	case "none":
+		return log.LevelNone
+	case "warn", "warning":
+		return log.LevelWarn
+	default:
+		return log.LevelWarn
+	}
+}
+
+func SetCaptureDefault(levelName string) {
+	captureMu.Lock()
+	captureDefault = parseCaptureLevel(levelName)
+	captureMu.Unlock()
+}
+
+func SetCaptureJob(name, levelName string) {
+	captureMu.Lock()
+	defer captureMu.Unlock()
+	if name == "" || levelName == "" {
+		delete(captureFloors, name)
+		return
+	}
+	captureFloors[name] = parseCaptureLevel(levelName)
+}
+
+func CaptureFloorForJob(name string) log.Level {
+	captureMu.RLock()
+	defer captureMu.RUnlock()
+	if lvl, ok := captureFloors[name]; ok {
+		return lvl
+	}
+	return captureDefault
+}
 
 func SetTaskLogging(events, progress bool) {
 	taskEventsDefault = events

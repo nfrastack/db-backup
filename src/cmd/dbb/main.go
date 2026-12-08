@@ -27,34 +27,35 @@ var Version = "dev"
 var buildDate = "unknown"
 
 var (
-	globalConfigPaths   []string
-	globalConfigPath    string
-	globalContainer     bool
-	globalSystemd       bool
-	globalLogLevel      string
-	globalLogFormat     string
-	globalLogType       string
-	globalLogPath       string
-	globalLogUser       string
-	globalLogGroup      string
-	globalLogFileMode   string
-	globalLogDirMode    string
-	globalLogColour     *bool
-	globalLogPrefix     *bool
-	globalLogPrefixFmt  string
-	globalLogSessionID  *bool
-	globalLogRunID      *bool
-	globalLogTimings    *bool
-	globalLogSizeFormat string
-	globalLogTimezone   string
-	globalLogUTC        *bool
-	globalLogLevelStyle string
-	globalLogTimeQuoted *bool
-	globalProgress      *bool
-	globalDryRun        *bool
-	globalJournalDir    string
-	globalJournalConfig journal.Config
-	globalExecutionMode string
+	globalConfigPaths    []string
+	globalConfigPath     string
+	globalContainer      bool
+	globalSystemd        bool
+	globalLogLevel       string
+	globalLogFormat      string
+	globalLogType        string
+	globalLogPath        string
+	globalLogUser        string
+	globalLogGroup       string
+	globalLogFileMode    string
+	globalLogDirMode     string
+	globalLogColour      *bool
+	globalLogPrefix      *bool
+	globalLogPrefixFmt   string
+	globalLogSessionID   *bool
+	globalLogRunID       *bool
+	globalLogTimings     *bool
+	globalLogSizeFormat  string
+	globalLogTimezone    string
+	globalLogUTC         *bool
+	globalLogLevelStyle  string
+	globalLogTimeQuoted  *bool
+	globalProgress       *bool
+	globalDryRun         *bool
+	globalJournalDir     string
+	globalJournalConfig  journal.Config
+	globalJournalCapture string
+	globalExecutionMode  string
 )
 
 type manualDetail struct {
@@ -494,6 +495,12 @@ Commands:
 			}
 			globalJournalConfig.DSN = dsn
 		}
+		if journalCfg.Enabled != nil && !*journalCfg.Enabled {
+			globalJournalConfig.Disabled = true
+		}
+		if journalCfg.Capture != nil {
+			globalJournalCapture = *journalCfg.Capture
+		}
 	}
 	license.SetStateDir(globalStateDir)
 
@@ -777,6 +784,8 @@ Commands:
 		}
 		runner.SetTaskLogging(taskEvents, taskProgress)
 		runner.SetTaskSink(recordJournalTask)
+		runner.SetCaptureDefault(globalJournalCapture)
+		log.SetCapture(recordJournalLog)
 		start := time.Now()
 		manualOpDetail = manualDetail{}
 		code := c.run(filtered)

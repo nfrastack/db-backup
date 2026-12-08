@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -81,7 +82,9 @@ func runManualDump(ctx context.Context, job config.JobConfig) error {
 	}
 	store, err := journal.OpenConfig(globalJournalConfig)
 	if err != nil {
-		log.Warn("backup", "execution journal open failed", "error", err.Error())
+		if !errors.Is(err, journal.ErrJournalDisabled) {
+			log.Warn("backup", "execution journal open failed", "error", err.Error())
+		}
 		return runner.Run(ctx, job, "manual")
 	}
 	defer store.Close()

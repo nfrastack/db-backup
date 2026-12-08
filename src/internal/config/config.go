@@ -246,8 +246,14 @@ const (
 )
 
 type JournalConfig struct {
-	Type string `yaml:"type"`
-	DSN  string `yaml:"dsn,omitempty"`
+	Type    string  `yaml:"type"`
+	DSN     string  `yaml:"dsn,omitempty"`
+	Enabled *bool   `yaml:"enabled,omitempty"`
+	Capture *string `yaml:"capture,omitempty"`
+}
+
+type JobJournalConfig struct {
+	Capture *string `yaml:"capture,omitempty"`
 }
 
 type StartupConfig struct {
