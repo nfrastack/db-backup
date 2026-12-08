@@ -197,11 +197,16 @@ func cmdJournalSupport(args []string) int {
 	}
 	defer store.Close()
 	ctx := context.Background()
-	run, err := store.Run(ctx, runID)
+	run, err := store.ResolveRun(ctx, runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		fmt.Fprintf(os.Stderr, "ERROR: journal support: run %q not found\n", runID)
+		return 1
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: journal support: %v\n", err)
 		return 1
 	}
+	runID = run.ID
 	tasks, err := store.TasksForRun(ctx, runID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: journal support: %v\n", err)
@@ -609,7 +614,7 @@ func cmdJournalRun(runID string, args []string) int {
 	}
 	defer store.Close()
 	ctx := context.Background()
-	run, err := store.Run(ctx, runID)
+	run, err := store.ResolveRun(ctx, runID)
 	if errors.Is(err, sql.ErrNoRows) {
 		fmt.Fprintf(os.Stderr, "ERROR: journal: run %q not found\n", runID)
 		return 1
@@ -618,6 +623,7 @@ func cmdJournalRun(runID string, args []string) int {
 		fmt.Fprintf(os.Stderr, "ERROR: journal: %v\n", err)
 		return 1
 	}
+	runID = run.ID
 	tasks, err := store.TasksForRun(ctx, runID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: journal: %v\n", err)

@@ -324,6 +324,64 @@ func (s *Store) Run(ctx context.Context, runID string) (Run, error) {
 	return scanRun(row)
 }
 
+var ErrRunAmbiguous = errors.New("run ID is ambiguous")
+
+func (s *Store) RunsByIDPrefix(ctx context.Context, prefix string, limit int) ([]Run, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 10
+	}
+	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	rows, err := s.query(ctx, `SELECT
+		id, job_name, job_revision, trigger_name, engine, status, attempt,
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		FROM runs WHERE id LIKE ? ESCAPE '\' ORDER BY queued_at_ns DESC, id DESC LIMIT ?`, esc.Replace(prefix)+"%", limit)
+	if err != nil {
+		return nil, fmt.Errorf("list runs by ID prefix: %w", err)
+	}
+	defer rows.Close()
+	var runs []Run
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
+}
+
+func (s *Store) ResolveRun(ctx context.Context, input string) (Run, error) {
+	if run, err := s.Run(ctx, input); err == nil {
+		return run, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Run{}, err
+	}
+	matches, err := s.RunsByIDPrefix(ctx, input, 11)
+	if err != nil {
+		return Run{}, err
+	}
+	if len(matches) == 0 {
+		return Run{}, sql.ErrNoRows
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	shown := matches
+	count := fmt.Sprint(len(matches))
+	truncated := ""
+	if len(shown) > 10 {
+		shown = shown[:10]
+		count += "+"
+		truncated = ", showing newest 10 (refine the prefix for more)"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "run %q is ambiguous (%s matches%s):", input, count, truncated)
+	for _, m := range shown {
+		fmt.Fprintf(&sb, "\n  %s  %-20s %-10s %s", m.ID, m.JobName, m.Status, m.QueuedAt.Format(time.RFC3339))
+	}
+	return Run{}, fmt.Errorf("%s: %w", sb.String(), ErrRunAmbiguous)
+}
+
 func (s *Store) RecentRuns(ctx context.Context, jobName string) ([]Run, error) {
 	query := `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,
