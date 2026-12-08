@@ -15,6 +15,7 @@ import (
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/container"
+	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
@@ -51,6 +52,9 @@ var (
 	globalLogTimeQuoted *bool
 	globalProgress      *bool
 	globalDryRun        *bool
+	globalJournalDir    string
+	globalJournalConfig journal.Config
+	globalExecutionMode string
 )
 
 type manualDetail struct {
@@ -72,6 +76,9 @@ var commands = map[string]command{
 	"dump":      {run: cmdDump, desc: "Run a backup and pipe/save it"},
 	"restore":   {run: cmdRestore, desc: "Restore a backup (interactive or CLI)", supported: true, feature: "restore"},
 	"scheduler": {run: cmdScheduler, desc: "Run the scheduling daemon"},
+	"status":    {run: cmdStatus, desc: "Show current and recent job status"},
+	"history":   {run: cmdHistory, desc: "Show job execution history"},
+	"journal":   {run: cmdJournal, desc: "Query and export journal data"},
 	"list":      {run: cmdList, desc: "List available backups"},
 	"verify":    {run: cmdVerify, desc: "Verify backup integrity"},
 	"prune":     {run: cmdPrune, desc: "Prune old backups"},
@@ -93,7 +100,7 @@ var commandGroups = []struct {
 	cmds  []string
 }{
 	{"Backup", []string{"dump", "restore", "verify"}},
-	{"Scheduling", []string{"scheduler"}},
+	{"Scheduling", []string{"scheduler", "status", "history", "journal"}},
 	{"License", []string{"license"}},
 	{"Maintenance", []string{"maintain"}},
 	{"Retention", []string{"prune", "archive", "list"}},
@@ -165,8 +172,8 @@ func hasCommercialNotice() bool {
 
 func main() {
 	invocation := os.Getenv("INVOCATION_ID") != ""
-	journal := os.Getenv("JOURNAL_STREAM") != ""
-	globalSystemd = invocation || journal
+	journalStream := os.Getenv("JOURNAL_STREAM") != ""
+	globalSystemd = invocation || journalStream
 
 	runner.SetVersion(Version)
 	version.Apply(Version, buildChannel, buildCommit, buildDate)
@@ -462,16 +469,33 @@ Commands:
 	}
 
 	var stateDir, tempDir string
+	var journalCfg *config.JournalConfig
 	if len(globalConfigPaths) > 0 {
 		if sc, err := config.LoadStartupConfig(globalConfigPaths...); err == nil && sc != nil {
 			if sc.State != nil {
 				stateDir = sc.State.Dir
+			}
+			if sc.Journal != nil {
+				journalCfg = sc.Journal
 			}
 			tempDir = sc.TempDir
 		}
 	}
 
 	globalStateDir := config.ResolveStateDir(stateDir)
+	globalJournalDir = globalStateDir
+	globalJournalConfig = journal.Config{Type: "sqlite", StateDir: globalJournalDir}
+	if journalCfg != nil {
+		globalJournalConfig.Type = journalCfg.Type
+		if journalCfg.DSN != "" {
+			dsn, err := config.ResolveSecret(journalCfg.DSN)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "ERROR: journal dsn: %v\n", err)
+				os.Exit(1)
+			}
+			globalJournalConfig.DSN = dsn
+		}
+	}
 	license.SetStateDir(globalStateDir)
 
 	globalTempDir := config.ResolveTempDir(tempDir)
@@ -732,6 +756,28 @@ Commands:
 	runner.SetDryRun(*dryRun || (globalDryRun != nil && *globalDryRun))
 
 	if c, ok := commands[cmd]; ok {
+		if globalExecutionMode == "" {
+			globalExecutionMode = "foreground"
+		}
+		stats.OnVersionCheck = recordJournalVersionCheck
+		runner.SetArtifactSink(recordJournalArtifact)
+		taskEvents, taskProgress := false, false
+		if cfgLog != nil {
+			if cfgLog.Events != nil {
+				taskEvents = *cfgLog.Events
+			} else if cfgLog.TaskEvents != nil {
+				taskEvents = *cfgLog.TaskEvents
+				log.Warn("config", "log.task_events is deprecated; use log.events (removed in 5.4)")
+			}
+			if cfgLog.Progress != nil {
+				taskProgress = *cfgLog.Progress
+			} else if cfgLog.TaskProgress != nil {
+				taskProgress = *cfgLog.TaskProgress
+				log.Warn("config", "log.task_progress is deprecated; use log.progress (removed in 5.4)")
+			}
+		}
+		runner.SetTaskLogging(taskEvents, taskProgress)
+		runner.SetTaskSink(recordJournalTask)
 		start := time.Now()
 		manualOpDetail = manualDetail{}
 		code := c.run(filtered)

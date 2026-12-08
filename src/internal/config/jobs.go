@@ -99,6 +99,9 @@ type JobConfig struct {
 	Archive              *ArchiveConfig      `yaml:"archive"`
 	Hooks                *HooksConfig        `yaml:"hooks"`
 	LogLevel             string              `yaml:"log_level"`
+	Log                  *JobLogConfig       `yaml:"log,omitempty"`
+	LogEvents            *bool               `yaml:"log_events,omitempty"`
+	LogProgress          *bool               `yaml:"log_progress,omitempty"`
 	LogPath              string              `yaml:"log_path,omitempty"`
 	Timings              *bool               `yaml:"timings,omitempty"`
 	Colour               *bool               `yaml:"colour,omitempty"`

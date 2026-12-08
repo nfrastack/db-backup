@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
+	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
 	sched "github.com/nfrastack/db-backup/internal/scheduler"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
@@ -79,10 +81,48 @@ func cmdScheduler(args []string) int {
 			"build_date", versionPkg.BuildDate, "age_days", age)
 	}
 
+	journalStore, err := journal.OpenConfig(globalJournalConfig)
+	if err != nil {
+		log.Error("scheduler", "execution journal open failed", "error", err.Error())
+		return 1
+	}
+	defer journalStore.Close()
+
 	run := func(job config.JobConfig) error {
 		return runner.Run(ctx, job, "scheduled")
 	}
 	sch := sched.NewWithRunner(cfg, run)
+	sch.SetJournal(journalStore)
+	mode := "daemon"
+	if *once {
+		mode = "once"
+		globalExecutionMode = "once"
+	} else {
+		globalExecutionMode = "daemon"
+	}
+	environment := "bare_metal"
+	if globalContainer {
+		environment = "container"
+	} else if globalSystemd {
+		environment = "systemd"
+	}
+	hostname, _ := os.Hostname()
+	invocation := journal.Invocation{ExecutionMode: mode, Environment: environment, Hostname: hostname}
+	sch.SetInvocation(invocation)
+	toolEvent := journal.ToolEvent{
+		Type: "startup", ToolVersion: versionPkg.Version, ToolCommit: versionPkg.Commit,
+		ToolBuildDate: versionPkg.BuildDate, ToolEdition: license.Edition(), ExecutionMode: invocation.ExecutionMode,
+		Environment: invocation.Environment, Hostname: invocation.Hostname,
+	}
+	if err := journalStore.RecordStartup(context.Background(), toolEvent); err != nil {
+		log.Warn("scheduler", "execution journal startup event failed", "error", err.Error())
+	}
+	defer func() {
+		toolEvent.Type = "shutdown"
+		if err := journalStore.AppendToolEvent(context.Background(), toolEvent); err != nil {
+			log.Warn("scheduler", "execution journal shutdown event failed", "error", err.Error())
+		}
+	}()
 	if statsTracker != nil {
 		sch.SetActivitySink(statsTracker.RecordActivity)
 	}

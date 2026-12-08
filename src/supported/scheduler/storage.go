@@ -227,7 +227,7 @@ func succeededProfiles(targets []storageTarget, outcomes []storageOutcome) []boo
 	return out
 }
 
-func WriteSidecars(job config.JobConfig, filename string, sc *retention.Sidecar, succeeded []bool, abort bool) (string, error) {
+func WriteSidecars(job config.JobConfig, filename string, sc *retention.Sidecar, sidecarData []byte, succeeded []bool, abort bool) (string, error) {
 	if err := gate(); err != nil {
 		return "", err
 	}
@@ -250,11 +250,16 @@ func WriteSidecars(job config.JobConfig, filename string, sc *retention.Sidecar,
 		if tgt.initErr != nil {
 			continue
 		}
-		if err := retention.WriteSidecar(tgt.st, filename, sc); err != nil {
+		if err := retention.WriteSidecarBytes(tgt.st, filename, sidecarData); err != nil {
 			res.record(tgt.name, "failed", outcomeDetail(err), 0, err)
+			runner.EmitArtifactEvent(runner.ArtifactEvent{
+				RunID: sc.RunID, StorageKey: tgt.name, ArtifactPath: tgt.path + "/" + filename,
+				Sidecar: sc, SidecarData: sidecarData, Status: "failed",
+				ErrorCategory: "sidecar", ErrorMessage: outcomeDetail(err),
+			})
 			runner.JLog(log.LevelWarn, job, "sidecar write failed",
 				"status", "warn", "step", "sidecar:"+tgt.name, "storage_profile", tgt.name, "error", err.Error())
-			if i == 0 {
+			if res.primaryErr == nil {
 				res.primaryErr = err
 			}
 			if abort {
@@ -263,6 +268,7 @@ func WriteSidecars(job config.JobConfig, filename string, sc *retention.Sidecar,
 			continue
 		}
 		res.record(tgt.name, "ok", "", 0, nil)
+		runner.EmitArtifact(sc.RunID, tgt.name, tgt.path+"/"+filename, sc, sidecarData)
 		runner.JLog(log.LevelDebug, job, "sidecar written",
 			"status", "debug", "step", "sidecar:"+tgt.name, "file", filename+".json")
 	}

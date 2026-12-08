@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -41,6 +42,37 @@ type countingWriter struct{ n int64 }
 
 type OutcomeSink func(o Outcome)
 
+type ArtifactEvent struct {
+	RunID         string
+	StorageKey    string
+	ArtifactPath  string
+	Sidecar       *retention.Sidecar
+	SidecarData   []byte
+	Status        string
+	ErrorCategory string
+	ErrorMessage  string
+}
+
+type ArtifactSink func(ArtifactEvent)
+
+type TaskEvent struct {
+	Action        string
+	RunID         string
+	TaskID        string
+	TaskSeq       int
+	Kind          string
+	Name          string
+	Status        string
+	Attempt       int
+	OccurredAt    time.Time
+	ErrorCategory string
+	ErrorMessage  string
+	Message       string
+	MetricsJSON   string
+}
+
+type TaskSink func(TaskEvent)
+
 type Outcome struct {
 	Engine      string
 	Trigger     string
@@ -54,8 +86,12 @@ type Outcome struct {
 }
 
 var (
-	recordOutcome OutcomeSink
-	dryRun        atomic.Bool
+	recordOutcome       OutcomeSink
+	artifactSink        ArtifactSink
+	taskSink            TaskSink
+	taskEventsDefault   bool
+	taskProgressDefault bool
+	dryRun              atomic.Bool
 )
 
 func (c *countingReader) Read(p []byte) (int, error) {
@@ -360,7 +396,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		}
 	} else {
 		var err error
-	st, err = storage.New(storage.Backend(storageBackend), StorageOpts(job.Storage))
+		st, err = storage.New(storage.Backend(storageBackend), StorageOpts(job.Storage))
 		if err != nil {
 			return fail("storage", err)
 		}
@@ -490,6 +526,80 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		return fail("encrypt", err)
 	}
 
+	taskSeqByID := make(map[string]int)
+	taskNameByID := make(map[string]string)
+	startedTasks := make(map[string]bool)
+	finishedTasks := make(map[string]bool)
+	var taskMu sync.Mutex
+	emitTask := func(action, taskID, status, category, message string) {
+		if taskSeqByID[taskID] == 0 {
+			return
+		}
+		emitTaskEvent(job, TaskEvent{
+			Action: action, RunID: job.RunID, TaskID: taskID, TaskSeq: taskSeqByID[taskID],
+			Kind: "phase", Name: taskNameByID[taskID], Status: status, Attempt: 1,
+			OccurredAt: time.Now().UTC(), ErrorCategory: category, ErrorMessage: message,
+		})
+	}
+	startTask := func(taskID string) {
+		taskMu.Lock()
+		defer taskMu.Unlock()
+		if startedTasks[taskID] {
+			return
+		}
+		startedTasks[taskID] = true
+		emitTask("start", taskID, "running", "", "")
+	}
+	finishTask := func(taskID, status, category, message string) {
+		taskMu.Lock()
+		defer taskMu.Unlock()
+		if finishedTasks[taskID] {
+			return
+		}
+		finishedTasks[taskID] = true
+		emitTask("finish", taskID, status, category, message)
+	}
+	addTask := func(taskID string, seq int, name string) {
+		taskSeqByID[taskID] = seq
+		taskNameByID[taskID] = name
+		emitTaskEvent(job, TaskEvent{
+			Action: "create", RunID: job.RunID, TaskID: taskID, TaskSeq: seq,
+			Kind: "phase", Name: name, Status: "queued", Attempt: 1, OccurredAt: time.Now().UTC(),
+		})
+	}
+	addTask("dump", 1, "Dump")
+	if ct != compress.None {
+		addTask("compress", 2, "Compress")
+	}
+	if encType != encrypt.None {
+		addTask("encrypt", 3, "Encrypt")
+	}
+	addTask("upload", 4, "Upload")
+	if csType != checksum.None {
+		addTask("sidecar", 5, "Sidecar")
+	}
+	defer func() {
+		taskMu.Lock()
+		type pendingTask struct {
+			id, status, message string
+		}
+		var unfinished []pendingTask
+		for taskID := range taskSeqByID {
+			if finishedTasks[taskID] {
+				continue
+			}
+			if startedTasks[taskID] {
+				unfinished = append(unfinished, pendingTask{id: taskID, status: "interrupted", message: "task did not complete"})
+			} else {
+				unfinished = append(unfinished, pendingTask{id: taskID, status: "skipped", message: "task was not started"})
+			}
+		}
+		taskMu.Unlock()
+		for _, task := range unfinished {
+			finishTask(task.id, task.status, "runner", task.message)
+		}
+	}()
+
 	if encType != encrypt.None {
 		JLog(log.LevelInfo, job, "encrypting backup",
 			"status", "starting", "encryption", string(encType))
@@ -522,8 +632,15 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 	prog.start()
 	defer prog.finish()
 	var onTable func(db, table string)
-	if prog.on {
-		onTable = prog.setTable
+	onTable = func(db, table string) {
+		prog.setTable(db, table)
+		if taskProgressEnabled(job) {
+			emitTaskEvent(job, TaskEvent{
+				Action: "progress", RunID: job.RunID, TaskID: "dump", TaskSeq: taskSeqByID["dump"],
+				Kind: "phase", Name: taskNameByID["dump"], Status: "running", Attempt: 1,
+				OccurredAt: time.Now().UTC(), Message: db + "." + table,
+			})
+		}
 	}
 
 	pr, pw := io.Pipe()
@@ -534,9 +651,17 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 	timingCh := make(chan stageTimings, 1)
 	JLog(log.LevelDebug, job, "connecting to database",
 		"status", "debug", "step", "connect", "target", fmt.Sprintf("%s://%s:%d", job.Type, job.Host, port), "engine", job.Type)
+	startTask("dump")
+	if ct != compress.None {
+		startTask("compress")
+	}
+	if encType != encrypt.None {
+		startTask("encrypt")
+	}
 	go func() {
 		encWriter, err := enc.Encrypt(pw)
 		if err != nil {
+			finishTask("encrypt", "failed", "encrypt", strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "))
 			pw.CloseWithError(withStage(fmt.Errorf("encrypt: %w", err), "encrypt"))
 			return
 		}
@@ -544,6 +669,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 
 		compWriter, err := comp.Compress(encMW, job.Compression.Level, compOpts)
 		if err != nil {
+			finishTask("compress", "failed", "compress", strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "))
 			pw.CloseWithError(withStage(fmt.Errorf("compress: %w", err), "compress"))
 			return
 		}
@@ -560,6 +686,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 			JLog(log.LevelDebug, job, "dumping database",
 				"status", "debug", "step", "dump", "db", dbName, "target", fmt.Sprintf("%s://%s:%d", job.Type, job.Host, port))
 			if err := dumpTo(ctx, mw, job, port, pass, dbName, tableFilter, globalSchemaOnly, job.TLS, onTable); err != nil {
+				finishTask("dump", "failed", errorStage(err), strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "))
 				pw.CloseWithError(err)
 				return
 			}
@@ -585,27 +712,37 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 				Options:    job.Databases.Options,
 				HasObjects: job.Databases != nil,
 			}); err != nil {
+				finishTask("dump", "failed", errorStage(err), strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "))
 				pw.CloseWithError(withStage(fmt.Errorf("incremental %s: %w", strat, err), "dump"))
 				return
 			}
 		}
 		tDumpEnd := time.Now()
+		finishTask("dump", "succeeded", "", "")
 
 		if err := compWriter.Close(); err != nil {
+			finishTask("compress", "failed", "compress", strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "))
 			pw.CloseWithError(withStage(fmt.Errorf("compress close: %w", err), "compress"))
 			return
 		}
 		tCompEnd := time.Now()
+		if ct != compress.None {
+			finishTask("compress", "succeeded", "", "")
+		}
 		if timingsEnabled(job) {
 			JLog(log.LevelDebug, job, "compressed data",
 				"status", "debug", "step", "compress", "bytes", rawCounter.n, "timing", timingField("duration", tCompEnd.Sub(tDumpEnd)))
 		}
 
 		if err := encWriter.Close(); err != nil {
+			finishTask("encrypt", "failed", "encrypt", strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "))
 			pw.CloseWithError(withStage(fmt.Errorf("encrypt close: %w", err), "encrypt"))
 			return
 		}
 		tEncEnd := time.Now()
+		if encType != encrypt.None {
+			finishTask("encrypt", "succeeded", "", "")
+		}
 		if encType != encrypt.None && timingsEnabled(job) {
 			JLog(log.LevelDebug, job, "encrypted data",
 				"status", "debug", "step", "encrypt", "type", string(encType), "timing", timingField("duration", tEncEnd.Sub(tCompEnd)))
@@ -622,12 +759,14 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 	}()
 
 	uploadStart := time.Now()
+	startTask("upload")
 	var n int64
 	if dryRun.Load() {
 		cr := &countingReader{r: prog.reader(pr)}
 		_, copyErr := io.Copy(io.Discard, cr)
 		n = cr.n
 		if copyErr != nil {
+			finishTask("upload", "failed", errorStage(copyErr), strings.ReplaceAll(strings.TrimSpace(copyErr.Error()), "\n", " "))
 			pr.Close()
 			prog.finish()
 			select {
@@ -639,6 +778,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		}
 		JLog(log.LevelInfo, job, "dry-run: skipped upload",
 			"status", "complete", "step", "upload", "target", storagePath+"/"+filename, "bytes", n)
+		finishTask("upload", "skipped", "dry_run", "upload skipped")
 	} else if !multi {
 		JLog(log.LevelDebug, job, "writing backup to storage",
 			"status", "debug", "step", "upload", "target", storagePath+"/"+filename,
@@ -650,6 +790,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 			n = cr.n
 		}
 		if err != nil {
+			finishTask("upload", "failed", errorStage(err), strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "))
 			pr.Close()
 			prog.finish()
 			select {
@@ -668,6 +809,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 			storageResults = msummary
 		}
 		if merr != nil {
+			finishTask("upload", "failed", errorStage(merr), strings.ReplaceAll(strings.TrimSpace(merr.Error()), "\n", " "))
 			pr.Close()
 			prog.finish()
 			select {
@@ -679,6 +821,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		}
 		multiSucceeded = succeeded
 	}
+	finishTask("upload", "succeeded", "", "")
 	uploadTime := time.Since(uploadStart)
 	if timingsEnabled(job) {
 		JLog(log.LevelDebug, job, "uploaded backup",
@@ -892,8 +1035,19 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 			}
 		}
 		if !dryRun.Load() {
+			startTask("sidecar")
+			sidecarData, err := retention.MarshalSidecar(sc)
+			if err != nil {
+				finishTask("sidecar", "failed", "sidecar", strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "))
+				return fail("sidecar", err)
+			}
+			sidecarWritten := false
+			artifactPath := filename
+			if storagePath != "" {
+				artifactPath = storagePath + "/" + filename
+			}
 			if multi {
-				ssummary, serr := WriteProfileSidecars(job, filename, sc, multiSucceeded, abortOnFailure)
+				ssummary, serr := WriteProfileSidecars(job, filename, sc, sidecarData, multiSucceeded, abortOnFailure)
 				if ssummary != "" {
 					if storageResults != "" {
 						storageResults += "; "
@@ -901,18 +1055,35 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 					storageResults += ssummary
 				}
 				if serr != nil {
-					return fail("upload", serr)
+					finishTask("sidecar", "failed", "sidecar", strings.ReplaceAll(strings.TrimSpace(serr.Error()), "\n", " "))
+					return fail("sidecar", serr)
 				}
+				sidecarWritten = true
 			} else {
 				tSidecar := time.Now()
-				if err := retention.WriteSidecar(st, filename, sc); err != nil {
+				err := retention.WriteSidecarBytes(st, filename, sidecarData)
+				if err != nil {
 					JLog(log.LevelWarn, job, "sidecar write failed", "status", "warn", "error", err.Error())
+					finishTask("sidecar", "failed", "sidecar", strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "))
+					EmitArtifactEvent(ArtifactEvent{
+						RunID: job.RunID, StorageKey: storageBackend, ArtifactPath: artifactPath,
+						Sidecar: sc, SidecarData: sidecarData, Status: "failed",
+						ErrorCategory: "sidecar", ErrorMessage: strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " "),
+					})
+					return fail("sidecar", err)
 				}
+				sidecarWritten = true
 				if timingsEnabled(job) {
 					JLog(log.LevelDebug, job, "sidecar written",
 						"status", "debug", "step", "sidecar",
 						"file", filename+".json", "timing", timingField("duration", time.Since(tSidecar)))
 				}
+			}
+			if sidecarWritten && !multi {
+				EmitArtifact(job.RunID, storageBackend, artifactPath, sc, sidecarData)
+			}
+			if sidecarWritten {
+				finishTask("sidecar", "succeeded", "", "")
 			}
 		}
 	}
@@ -922,6 +1093,79 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 func SetDryRun(v bool) { dryRun.Store(v) }
 
 func SetOutcomeSink(f OutcomeSink) { recordOutcome = f }
+
+func SetArtifactSink(f ArtifactSink) { artifactSink = f }
+
+func SetTaskSink(f TaskSink) { taskSink = f }
+
+func SetTaskLogging(events, progress bool) {
+	taskEventsDefault = events
+	taskProgressDefault = progress
+}
+
+func taskEventsEnabled(job config.JobConfig) bool {
+	if job.Log != nil && job.Log.Events != nil {
+		return *job.Log.Events
+	}
+	return taskEventsDefault
+}
+
+func taskProgressEnabled(job config.JobConfig) bool {
+	if job.Log != nil && job.Log.Progress != nil {
+		return *job.Log.Progress
+	}
+	return taskProgressDefault
+}
+
+func emitTaskEvent(job config.JobConfig, event TaskEvent) {
+	if taskSink != nil {
+		taskSink(event)
+	}
+	if event.Action == "create" {
+		return
+	}
+	if event.Action == "progress" {
+		if !taskProgressEnabled(job) {
+			return
+		}
+		JLog(log.LevelDebug, job, "task progress",
+			"status", "progress", "task_id", event.TaskID, "task_seq", event.TaskSeq,
+			"task_status", event.Status, "message", event.Message)
+		return
+	}
+	if !taskEventsEnabled(job) {
+		return
+	}
+	level := log.LevelInfo
+	if event.Status == "failed" || event.Status == "cancelled" || event.Status == "interrupted" || event.Status == "timed_out" {
+		level = log.LevelError
+	}
+	fields := []any{
+		"status", event.Status, "task_id", event.TaskID, "task_seq", event.TaskSeq,
+		"task_kind", event.Kind, "task_name", event.Name,
+	}
+	if event.ErrorCategory != "" {
+		fields = append(fields, "error_category", event.ErrorCategory)
+	}
+	if event.ErrorMessage != "" {
+		fields = append(fields, "error", event.ErrorMessage)
+	}
+	JLog(level, job, "task "+event.Status, fields...)
+}
+
+func EmitArtifact(runID, storageKey, artifactPath string, sc *retention.Sidecar, data []byte) {
+	EmitArtifactEvent(ArtifactEvent{RunID: runID, StorageKey: storageKey, ArtifactPath: artifactPath, Sidecar: sc, SidecarData: data, Status: "ok"})
+}
+
+func EmitArtifactEvent(event ArtifactEvent) {
+	if artifactSink == nil || event.Sidecar == nil || len(event.SidecarData) == 0 {
+		return
+	}
+	if event.Status == "" {
+		event.Status = "ok"
+	}
+	artifactSink(event)
+}
 
 func (c *countingWriter) Write(p []byte) (int, error) {
 	c.n += int64(len(p))

@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: © 2026 Nfrastack <code@nfrastack.com>
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+type sqliteDialect struct{}
+
+func (sqliteDialect) Name() string { return "sqlite" }
+
+func (sqliteDialect) Rebind(query string) string { return query }
+
+func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
+	var version int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read execution schema version: %w", err)
+	}
+	if version > 1 {
+		return fmt.Errorf("execution schema version %d is newer than supported version 1", version)
+	}
+	if version == 1 {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin execution schema migration: %w", err)
+	}
+	defer tx.Rollback()
+	statements := append(schemaStatements(false), "PRAGMA user_version = 1")
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("migrate execution schema: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit execution schema migration: %w", err)
+	}
+	return nil
+}
+
+func openSQLite(cfg Config) (*sql.DB, Dialect, error) {
+	if cfg.StateDir == "" {
+		return nil, nil, errors.New("state directory is required")
+	}
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		return nil, nil, fmt.Errorf("create state directory: %w", err)
+	}
+	path := filepath.Join(cfg.StateDir, "dbb.db")
+	u := url.URL{Scheme: "file", Path: path}
+	query := u.Query()
+	query.Add("_pragma", "busy_timeout(5000)")
+	if cfg.ReadOnly {
+		query.Set("mode", "ro")
+	} else {
+		query.Add("_pragma", "journal_mode(WAL)")
+		query.Add("_pragma", "synchronous(FULL)")
+		query.Add("_pragma", "foreign_keys(ON)")
+	}
+	u.RawQuery = query.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, nil, fmt.Errorf("open execution database: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, nil, fmt.Errorf("connect execution database: %w", err)
+	}
+	if !cfg.ReadOnly {
+		if err := os.Chmod(path, 0o600); err != nil {
+			db.Close()
+			return nil, nil, fmt.Errorf("secure execution database: %w", err)
+		}
+	}
+	return db, sqliteDialect{}, nil
+}
+
+func schemaStatements(postgres bool) []string {
+	identity := "INTEGER PRIMARY KEY AUTOINCREMENT"
+	if postgres {
+		identity = "BIGSERIAL PRIMARY KEY"
+	}
+	return []string{
+		`CREATE TABLE runs (
+			id TEXT PRIMARY KEY,
+			job_name TEXT NOT NULL,
+			job_revision TEXT NOT NULL DEFAULT '',
+			trigger_name TEXT NOT NULL,
+			engine TEXT NOT NULL,
+			status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'skipped', 'cancelled', 'timed_out', 'interrupted')),
+			attempt INTEGER NOT NULL DEFAULT 1,
+			queued_at_ns BIGINT NOT NULL,
+			started_at_ns BIGINT,
+			finished_at_ns BIGINT,
+			error_category TEXT NOT NULL DEFAULT '',
+			error_message TEXT NOT NULL DEFAULT '',
+			metrics_json TEXT NOT NULL DEFAULT '{}',
+			tool_version TEXT NOT NULL DEFAULT '',
+			tool_commit TEXT NOT NULL DEFAULT '',
+			tool_build_date TEXT NOT NULL DEFAULT '',
+			tool_edition TEXT NOT NULL DEFAULT '',
+			execution_mode TEXT NOT NULL DEFAULT '',
+			environment TEXT NOT NULL DEFAULT '',
+			hostname TEXT NOT NULL DEFAULT '',
+			created_at_ns BIGINT NOT NULL,
+			updated_at_ns BIGINT NOT NULL
+		)`,
+		`CREATE INDEX runs_job_queued_idx ON runs (job_name, queued_at_ns DESC)`,
+		`CREATE INDEX runs_status_idx ON runs (status, queued_at_ns DESC)`,
+		fmt.Sprintf(`CREATE TABLE run_events (
+			id %s,
+			run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+			sequence INTEGER NOT NULL,
+			type TEXT NOT NULL,
+			actor TEXT NOT NULL DEFAULT '',
+			occurred_at_ns BIGINT NOT NULL,
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			UNIQUE (run_id, sequence)
+		)`, identity),
+		fmt.Sprintf(`CREATE TABLE run_tasks (
+			id %s,
+			run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+			task_id TEXT NOT NULL,
+			task_seq INTEGER NOT NULL,
+			kind TEXT NOT NULL DEFAULT 'phase',
+			name TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'skipped', 'cancelled', 'timed_out', 'interrupted')),
+			attempt INTEGER NOT NULL DEFAULT 1,
+			depends_on_json TEXT NOT NULL DEFAULT '[]',
+			queued_at_ns BIGINT NOT NULL,
+			started_at_ns BIGINT,
+			finished_at_ns BIGINT,
+			error_category TEXT NOT NULL DEFAULT '',
+			error_message TEXT NOT NULL DEFAULT '',
+			metrics_json TEXT NOT NULL DEFAULT '{}',
+			created_at_ns BIGINT NOT NULL,
+			updated_at_ns BIGINT NOT NULL,
+			UNIQUE (run_id, task_id)
+		)`, identity),
+		`CREATE INDEX run_tasks_run_seq_idx ON run_tasks (run_id, task_seq)`,
+		fmt.Sprintf(`CREATE TABLE tool_events (
+			id %s,
+			type TEXT NOT NULL,
+			occurred_at_ns BIGINT NOT NULL,
+			tool_version TEXT NOT NULL DEFAULT '',
+			tool_commit TEXT NOT NULL DEFAULT '',
+			tool_build_date TEXT NOT NULL DEFAULT '',
+			tool_edition TEXT NOT NULL DEFAULT '',
+			previous_version TEXT NOT NULL DEFAULT '',
+			execution_mode TEXT NOT NULL DEFAULT '',
+			environment TEXT NOT NULL DEFAULT '',
+			hostname TEXT NOT NULL DEFAULT '',
+			payload_json TEXT NOT NULL DEFAULT '{}'
+		)`, identity),
+		fmt.Sprintf(`CREATE TABLE run_artifacts (
+			id %s,
+			run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+			storage_key TEXT NOT NULL DEFAULT '',
+			artifact_path TEXT NOT NULL,
+			sidecar_path TEXT NOT NULL,
+			sidecar_schema_version INTEGER NOT NULL DEFAULT 0,
+			sidecar_hash TEXT NOT NULL DEFAULT '',
+			sidecar_json TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'ok',
+			error_category TEXT NOT NULL DEFAULT '',
+			error_message TEXT NOT NULL DEFAULT '',
+			database_name TEXT NOT NULL DEFAULT '',
+			source_host TEXT NOT NULL DEFAULT '',
+			strategy TEXT NOT NULL DEFAULT '',
+			base_artifact TEXT NOT NULL DEFAULT '',
+			chain_depth INTEGER NOT NULL DEFAULT 0,
+			raw_size BIGINT NOT NULL DEFAULT 0,
+			stored_size BIGINT NOT NULL DEFAULT 0,
+			compression TEXT NOT NULL DEFAULT '',
+			encryption_type TEXT NOT NULL DEFAULT '',
+			checksums_json TEXT NOT NULL DEFAULT '{}',
+			checksum_algorithm TEXT NOT NULL DEFAULT '',
+			compressed_checksum TEXT NOT NULL DEFAULT '',
+			uncompressed_checksum TEXT NOT NULL DEFAULT '',
+			server_engine TEXT NOT NULL DEFAULT '',
+			server_version TEXT NOT NULL DEFAULT '',
+			server_arch TEXT NOT NULL DEFAULT '',
+			duration_ms BIGINT NOT NULL DEFAULT 0,
+			tool_version TEXT NOT NULL DEFAULT '',
+			tool_edition TEXT NOT NULL DEFAULT '',
+			created_at_ns BIGINT NOT NULL,
+			UNIQUE (run_id, storage_key, artifact_path)
+		)`, identity),
+		`CREATE INDEX run_artifacts_run_idx ON run_artifacts (run_id, created_at_ns DESC)`,
+		`CREATE INDEX tool_events_type_time_idx ON tool_events (type, occurred_at_ns DESC)`,
+	}
+}

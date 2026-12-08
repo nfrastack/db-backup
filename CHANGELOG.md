@@ -1,4 +1,4 @@
-## dev
+## 5.2.0dev
 
 
 ## 5.1.2 2026-12-07 <code at nfrastack dot com>
@@ -17,18 +17,29 @@
        - (postgres) explicit table REPACK with preflight (supporter)
 
    ### Changed
-     - dump modifications
-       - (postgres) exclude extension owned event triggers
-       - (postgres) handle event triggers containing WHEN TAG
-       - (postgres) preserve timescaledb catalog data and restore mode for hypertables and continuous aggregates
-       - (postgres) skip COPY on empty tables with zero colums
+     - logging changes
+       - move task logging options under log.events and log.progress globally, in defaults, and per job
+       - keep log_events, log_progress, log.task_events, and log.task_progress as deprecated aliases until 5.4
 
+   ### Added
+    - add execution journal
+    - add advanced history lookup (supporter)
+    - add structured run tasks and toggleable task event/progress logging
+    - add journal status, history, and export commands
+    - add run and artifact export in text, JSON, and CSV formats
+    - add redacted support summaries and Supporter-only full event export
+    - add internal job tracing
+    - mirror sidecar metadata, hashes, and checksums into the journal
+    - add container task logging environment options
+
+   ### Changed
+     - fail backups when sidecar storage fails while retaining the intended artifact metadata in the journal
 
 ## 5.1.0 2026-11-27 <code at nfrastack dot com>
 
-  This minor release brings a series of bug fixes against the tls implementations, creates safety nets around out of memory and denial of service concerns, arbitrary file reading capabilities with specially crafted arguments along with a series of new features. Depending on the engine, toggleable options control what you want to include in your backup file. Restores now have the capability of verifying the backup before restoration to ensure consistency, and for supporters the capability of outputting the dump to multiple storage locations for safety and disaster recovery purposes. There are a series of performance enhancements which should allow operations to complete quicker with less resource usage. For more information on the changes see the upgrade guide at https://nfrastack.com/db-backup
+This minor release brings a series of bug fixes against the tls implementations, creates safety nets around out of memory and denial of service concerns, arbitrary file reading capabilities with specially crafted arguments along with a series of new features. Depending on the engine, toggleable options control what you want to include in your backup file. Restores now have the capability of verifying the backup before restoration to ensure consistency, and for supporters the capability of outputting the dump to multiple storage locations for safety and disaster recovery purposes. There are a series of performance enhancements which should allow operations to complete quicker with less resource usage. For more information on the changes see the upgrade guide at https://nfrastack.com/db-backup
 
-  If this software is useful for your environment, consider supporting it. Most of the feature set is free, any sort of support helps. I do not have a consistent day job and searching for new opportunities. If you have any lets talk! at hello@nfrastack.com
+If this software is useful for your environment, consider supporting it. Most of the feature set is free, any sort of support helps. I do not have a consistent day job and searching for new opportunities. If you have any lets talk! at hello@nfrastack.com
 
    Breaking Change:
      - Config structure has objects: and options: structure has been introduced.
