@@ -10,8 +10,14 @@
     - add advanced history lookup (supporter)
     - add structured run tasks and toggleable task event/progress logging
     - add journal status, history, and export commands
+    - add run and artifact export in text, JSON, and CSV formats
+    - add redacted support summaries and Supporter-only full event export
     - add internal job tracing
     - mirror sidecar metadata, hashes, and checksums into the journal
+    - add container task logging environment options
+
+   ### Changed
+     - fail backups when sidecar storage fails while retaining the intended artifact metadata in the journal
 
 ## 5.1.0 2026-11-27 <code at nfrastack dot com>
 
