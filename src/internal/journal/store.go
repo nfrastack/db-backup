@@ -388,6 +388,18 @@ func (s *Store) ResolveRun(ctx context.Context, input string) (Run, error) {
 	return Run{}, fmt.Errorf("%s: %w", sb.String(), ErrRunAmbiguous)
 }
 
+func (s *Store) RunBounds(ctx context.Context) (oldest, newest time.Time, total int, err error) {
+	row := s.queryRow(ctx, `SELECT COALESCE(MIN(queued_at_ns), 0), COALESCE(MAX(queued_at_ns), 0), COUNT(*) FROM runs`)
+	var minNS, maxNS int64
+	if err := row.Scan(&minNS, &maxNS, &total); err != nil {
+		return time.Time{}, time.Time{}, 0, fmt.Errorf("run bounds: %w", err)
+	}
+	if total == 0 {
+		return time.Time{}, time.Time{}, 0, nil
+	}
+	return time.Unix(0, minNS).UTC(), time.Unix(0, maxNS).UTC(), total, nil
+}
+
 func (s *Store) RecentRuns(ctx context.Context, jobName string) ([]Run, error) {
 	query := `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,

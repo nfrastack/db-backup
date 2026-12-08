@@ -14,6 +14,7 @@ type HistoryFilter struct {
 	JobName string
 	Status  string
 	Since   time.Time
+	Until   time.Time
 	Limit   int
 }
 
@@ -42,7 +43,7 @@ func QueryHistory(ctx context.Context, cfg Config, filter HistoryFilter) ([]Run,
 }
 
 func CommunityHistory(ctx context.Context, cfg Config, filter HistoryFilter) ([]Run, error) {
-	if filter.Status != "" || !filter.Since.IsZero() {
+	if filter.Status != "" || !filter.Since.IsZero() || !filter.Until.IsZero() {
 		return nil, fmt.Errorf("filtered history requires a Supporter license")
 	}
 	if filter.Limit > 0xA {

@@ -1112,6 +1112,7 @@ func SetTaskSink(f TaskSink) { taskSink = f }
 var captureMu sync.RWMutex
 var captureDefault = log.LevelWarn
 var captureFloors = make(map[string]log.Level)
+var captureWarned = make(map[string]bool)
 
 func parseCaptureLevel(s string) log.Level {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -1143,6 +1144,13 @@ func SetCaptureJob(name, levelName string) {
 	defer captureMu.Unlock()
 	if name == "" || levelName == "" {
 		delete(captureFloors, name)
+		return
+	}
+	if license.Community() {
+		if !captureWarned[name] {
+			captureWarned[name] = true
+			log.Warn("backup", "journal capture tuning requires a Supporter license; using default", "job", name)
+		}
 		return
 	}
 	captureFloors[name] = parseCaptureLevel(levelName)

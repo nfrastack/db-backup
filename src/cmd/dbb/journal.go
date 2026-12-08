@@ -21,6 +21,7 @@ import (
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
 )
@@ -37,6 +38,16 @@ func applyDerivedJournalRetention(cfg *config.Config) {
 	if d := config.MaxJobWithin(cfg.Jobs); d > 0 {
 		journal.SetTraceRetention(d)
 	}
+}
+
+func stringFields(fields []any) map[string]string {
+	flat := make(map[string]string, len(fields)/2)
+	for i := 0; i+1 < len(fields); i += 2 {
+		if k, ok := fields[i].(string); ok {
+			flat[k] = fmt.Sprintf("%v", fields[i+1])
+		}
+	}
+	return flat
 }
 
 func logField(fields []any, key string) string {
@@ -73,30 +84,26 @@ func recordJournalLog(level log.Level, action, msg string, fields []any) {
 	if floor == log.LevelNone {
 		return
 	}
-	flat := make(map[string]string, len(fields)/2)
-	for i := 0; i+1 < len(fields); i += 2 {
-		if k, ok := fields[i].(string); ok {
-			flat[k] = fmt.Sprintf("%v", fields[i+1])
-		}
-	}
 	entry := journal.BufferedLog{
 		OccurredAt: time.Now().UTC(),
 		Level:      strings.ToLower(level.String()),
 		Action:     action,
 		Message:    msg,
-		Fields:     flat,
+		Fields:     stringFields(fields),
 	}
-	if level >= floor {
-		store, err := journal.OpenConfig(globalJournalConfig)
-		if err != nil {
-			return
+	if level < floor {
+		if !license.Community() {
+			journal.BufferRunLog(runID, entry)
 		}
-		defer store.Close()
-		_ = store.AppendEvent(context.Background(), runID, "log", "logger", entry.OccurredAt,
-			map[string]any{"level": entry.Level, "action": entry.Action, "message": entry.Message, "fields": entry.Fields})
 		return
 	}
-	journal.BufferRunLog(runID, entry)
+	store, err := journal.OpenConfig(globalJournalConfig)
+	if err != nil {
+		return
+	}
+	defer store.Close()
+	_ = store.AppendEvent(context.Background(), runID, "log", "logger", entry.OccurredAt,
+		map[string]any{"level": entry.Level, "action": entry.Action, "message": entry.Message, "fields": entry.Fields})
 }
 
 func recordJournalTask(event runner.TaskEvent) {
@@ -190,9 +197,49 @@ func recordJournalArtifact(event runner.ArtifactEvent) {
 	}
 }
 
-func resolveHistoryFilter(jobName, status, since string, limit int) (journal.HistoryFilter, error) {
+var journalDateLayouts = []string{
+	time.RFC3339,
+	"2006-01-02T15:04:05",
+	"2006-01-02T15:04",
+	"2006-01-02 15:04:05",
+	"2006-01-02 15:04",
+	"2006-01-02",
+	"Jan 2, 2006",
+	"Jan 2",
+}
+
+func parseJournalDate(s string) (time.Time, error) {
+	trimmed := strings.TrimSpace(s)
+	switch strings.ToLower(trimmed) {
+	case "today":
+		now := time.Now()
+		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()), nil
+	case "yesterday":
+		now := time.Now().AddDate(0, 0, -1)
+		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()), nil
+	}
+	for _, layout := range journalDateLayouts {
+		if t, err := time.ParseInLocation(layout, trimmed, time.Local); err == nil {
+			if layout == "Jan 2" {
+				now := time.Now()
+				candidate := time.Date(now.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local)
+				if candidate.After(now) {
+					candidate = candidate.AddDate(-1, 0, 0)
+				}
+				return candidate, nil
+			}
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid date %q: use YYYY-MM-DD, RFC3339, or today/yesterday", s)
+}
+
+func resolveHistoryFilter(jobName, status, since, from, to string, limit int) (journal.HistoryFilter, error) {
 	if limit < 0 {
 		return journal.HistoryFilter{}, fmt.Errorf("--limit cannot be negative")
+	}
+	if since != "" && (from != "" || to != "") {
+		return journal.HistoryFilter{}, fmt.Errorf("--since cannot be combined with --from/--to")
 	}
 	filter := journal.HistoryFilter{JobName: jobName, Status: status, Limit: limit}
 	if since != "" {
@@ -201,6 +248,23 @@ func resolveHistoryFilter(jobName, status, since string, limit int) (journal.His
 			return journal.HistoryFilter{}, fmt.Errorf("--since must be a positive duration, such as 24h")
 		}
 		filter.Since = time.Now().UTC().Add(-duration)
+	}
+	if from != "" {
+		t, err := parseJournalDate(from)
+		if err != nil {
+			return journal.HistoryFilter{}, fmt.Errorf("--from: %v", err)
+		}
+		filter.Since = t.UTC()
+	}
+	if to != "" {
+		t, err := parseJournalDate(to)
+		if err != nil {
+			return journal.HistoryFilter{}, fmt.Errorf("--to: %v", err)
+		}
+		filter.Until = t.UTC()
+		if !filter.Since.IsZero() && filter.Until.Before(filter.Since) {
+			return journal.HistoryFilter{}, fmt.Errorf("--to must not be before --from")
+		}
 	}
 	return filter, nil
 }
@@ -212,6 +276,8 @@ func cmdJournal(args []string) int {
 			return cmdExport(args[1:])
 		case "support":
 			return cmdJournalSupport(args[1:])
+		case "digest":
+			return cmdJournalDigest(args[1:])
 		default:
 			return cmdJournalRun(args[0], args[1:])
 		}
@@ -340,6 +406,8 @@ func cmdJournalRuns(args []string) int {
 	jobName := fs.String("job", "", "Filter by job name")
 	status := fs.String("status", "", "Filter by status (supporter)")
 	since := fs.String("since", "", "Show runs queued within a duration, such as 24h or 168h (supporter)")
+	fromDate := fs.String("from", "", "Show runs queued at or after a date or time, such as 2026-12-01 or 2026-12-01T15:04 (supporter)")
+	toDate := fs.String("to", "", "Show runs queued at or before a date or time, such as 2026-12-08 or 2026-12-08T15:04 (supporter)")
 	limit := fs.Int("limit", 0, "Maximum runs to return")
 	format := fs.String("format", "text", "Output format (text|json)")
 	fs.Parse(args)
@@ -347,7 +415,7 @@ func cmdJournalRuns(args []string) int {
 		fmt.Fprintln(os.Stderr, "ERROR: journal: unexpected arguments")
 		return 1
 	}
-	filter, err := resolveHistoryFilter(*jobName, *status, *since, *limit)
+	filter, err := resolveHistoryFilter(*jobName, *status, *since, *fromDate, *toDate, *limit)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: journal: %v\n", err)
 		return 1
@@ -362,6 +430,12 @@ func cmdJournalRuns(args []string) int {
 	if runs == nil {
 		runs = []journal.Run{}
 	}
+	if !filter.Since.IsZero() || !filter.Until.IsZero() {
+		if store, err := journal.OpenConfig(cfg); err == nil {
+			noteJournalWindow(store, filter, "history", len(runs))
+			store.Close()
+		}
+	}
 	if *format == "json" {
 		data, err := json.MarshalIndent(runs, "", "  ")
 		if err != nil {
@@ -369,6 +443,10 @@ func cmdJournalRuns(args []string) int {
 			return 1
 		}
 		fmt.Println(string(data))
+		return 0
+	}
+	if len(runs) == 0 && (!filter.Since.IsZero() || !filter.Until.IsZero()) {
+		fmt.Fprintln(os.Stdout, "No runs in the requested window")
 		return 0
 	}
 	if err := writeRunHistoryText(os.Stdout, runs); err != nil {
@@ -379,35 +457,45 @@ func cmdJournalRuns(args []string) int {
 }
 
 func cmdExport(args []string) int {
+	what := "runs"
+	filtered := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		what = strings.ToLower(args[0])
+		filtered = args[1:]
+	}
 	fs := flag.NewFlagSet("journal export", flag.ExitOnError)
-	kind := fs.String("kind", "runs", "Data to export (runs|artifacts|events)")
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	jobName := fs.String("job", "", "Filter by job name")
 	status := fs.String("status", "", "Filter by status (supporter)")
 	since := fs.String("since", "", "Show records within a duration, such as 24h or 168h (supporter)")
+	fromDate := fs.String("from", "", "Show records at or after a date, such as 2026-12-01 (supporter)")
+	toDate := fs.String("to", "", "Show records at or before a date, such as 2026-12-08 (supporter)")
 	databaseName := fs.String("database", "", "Filter artifacts by database name")
 	storageKey := fs.String("storage", "", "Filter artifacts by storage destination (supporter)")
 	runID := fs.String("run", "", "Export events for a run ID")
 	limit := fs.Int("limit", 0, "Maximum rows to return")
 	format := fs.String("format", "text", "Output format (text|json|csv)")
 	output := fs.String("output", "", "Write to a file instead of stdout")
-	fs.Parse(args)
+	fs.Parse(filtered)
 	if fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "ERROR: export: unexpected arguments")
 		return 1
 	}
-	*kind = strings.ToLower(*kind)
-	if *kind != "runs" && *kind != "artifacts" && *kind != "events" {
-		fmt.Fprintf(os.Stderr, "ERROR: export: unsupported kind %q\n", *kind)
+	if what != "runs" && what != "artifacts" && what != "events" {
+		fmt.Fprintf(os.Stderr, "ERROR: export: unknown export target %q (runs|artifacts|events)\n", what)
 		return 1
 	}
-	if *kind == "runs" && (*databaseName != "" || *storageKey != "" || *runID != "") {
-		fmt.Fprintln(os.Stderr, "ERROR: export: --database, --storage, and --run are not valid for --kind runs")
+	if what != "runs" && (*fromDate != "" || *toDate != "") {
+		fmt.Fprintln(os.Stderr, "ERROR: export: --from/--to only apply to export runs")
 		return 1
 	}
-	if *kind == "events" {
+	if what == "runs" && (*databaseName != "" || *storageKey != "" || *runID != "") {
+		fmt.Fprintln(os.Stderr, "ERROR: export: --database, --storage, and --run are not valid for export runs")
+		return 1
+	}
+	if what == "events" {
 		if *runID == "" {
-			fmt.Fprintln(os.Stderr, "ERROR: export: --kind events requires --run")
+			fmt.Fprintln(os.Stderr, "ERROR: export: exporting events requires --run")
 			return 1
 		}
 		if *jobName != "" || *status != "" || *since != "" || *databaseName != "" || *storageKey != "" {
@@ -447,9 +535,9 @@ func cmdExport(args []string) int {
 		writer = file
 	}
 	var err error
-	switch *kind {
+	switch what {
 	case "runs":
-		filter, filterErr := resolveHistoryFilter(*jobName, *status, *since, *limit)
+		filter, filterErr := resolveHistoryFilter(*jobName, *status, *since, *fromDate, *toDate, *limit)
 		if filterErr != nil {
 			fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", filterErr)
 			return 1
@@ -483,8 +571,8 @@ func cmdExport(args []string) int {
 	return 0
 }
 
-func writeArtifactExportFormat(writer io.Writer, format, kind string, runs []journal.Run, artifacts []journal.Artifact) error {
-	if kind == "runs" {
+func writeArtifactExportFormat(writer io.Writer, format, what string, runs []journal.Run, artifacts []journal.Artifact) error {
+	if what == "runs" {
 		switch format {
 		case "text", "human":
 			return writeRunHistoryText(writer, runs)
@@ -805,6 +893,10 @@ func cmdJournalRun(runID string, args []string) int {
 	}
 	var events []journal.Event
 	if *trace {
+		if _, err := license.RequireValidLicense(); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal: --trace requires a Supporter license; use `journal support %s` for the Community summary\n", runID)
+			return 1
+		}
 		if *traceLimit <= 0 || *traceLimit > 10000 {
 			fmt.Fprintln(os.Stderr, "ERROR: journal: --trace-limit must be between 1 and 10000")
 			return 1
@@ -859,6 +951,340 @@ func cmdJournalRun(runID string, args []string) int {
 		for _, event := range events {
 			fmt.Fprintf(os.Stdout, "%-4d %-20s %-18s %-10s %s\n",
 				event.Sequence, event.OccurredAt.Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON)
+		}
+	}
+	return 0
+}
+
+type digestJob struct {
+	Name          string        `json:"name"`
+	Runs          int           `json:"runs"`
+	Succeeded     int           `json:"succeeded"`
+	Failed        int           `json:"failed"`
+	Bytes         uint64        `json:"bytes"`
+	Artifacts     int           `json:"artifacts"`
+	TotalDuration time.Duration `json:"-"`
+	TotalNS       int64         `json:"total_duration_ns"`
+	AvgNS         int64         `json:"avg_duration_ns"`
+}
+
+type digestFailure struct {
+	RunID    string `json:"run_id"`
+	Job      string `json:"job"`
+	At       string `json:"at"`
+	Category string `json:"category"`
+	Message  string `json:"message"`
+}
+
+type runDigest struct {
+	Runs      int             `json:"runs"`
+	Succeeded int             `json:"succeeded"`
+	Failed    int             `json:"failed"`
+	Other     int             `json:"other"`
+	Bytes     uint64          `json:"bytes"`
+	Artifacts int             `json:"artifacts"`
+	TotalNS   int64           `json:"total_duration_ns"`
+	AvgNS     int64           `json:"avg_duration_ns"`
+	From      *time.Time      `json:"from,omitempty"`
+	To        *time.Time      `json:"to,omitempty"`
+	Jobs      []digestJob     `json:"jobs"`
+	Failures  []digestFailure `json:"failures"`
+}
+
+func digestPeriod(from, to time.Time) string {
+	if from.IsZero() || to.IsZero() {
+		return ""
+	}
+	if from.Year() == to.Year() {
+		return from.Format("Jan 2") + " \u2192 " + to.Format("Jan 2, 2006")
+	}
+	return from.Format("Jan 2, 2006") + " \u2192 " + to.Format("Jan 2, 2006")
+}
+
+func noteJournalWindow(store *journal.Store, filter journal.HistoryFilter, label string, nRuns int) {
+	if filter.Since.IsZero() && filter.Until.IsZero() {
+		return
+	}
+	oldest, newest, total, err := store.RunBounds(context.Background())
+	if err != nil || total == 0 {
+		return
+	}
+	span := oldest.Format("2006-01-02") + " to " + newest.Format("2006-01-02")
+	if nRuns == 0 {
+		fmt.Fprintf(os.Stderr, "NOTE: journal %s: no runs in the requested window (journal holds %d runs from %s)\n", label, total, span)
+		return
+	}
+	if !filter.Since.IsZero() && journalDayBefore(filter.Since, oldest) {
+		fmt.Fprintf(os.Stderr, "NOTE: journal %s: requested range starts before oldest retained run (%s); showing available history\n", label, oldest.Format("2006-01-02"))
+	}
+}
+
+func journalDayBefore(a, b time.Time) bool {
+	ay, am, ad := a.In(time.Local).Date()
+	by, bm, bd := b.In(time.Local).Date()
+	if ay != by {
+		return ay < by
+	}
+	if am != bm {
+		return am < bm
+	}
+	return ad < bd
+}
+
+func digestWindowLabel(since, from, to string) string {
+	if since != "" {
+		return "last " + since
+	}
+	if from == "" && to == "" {
+		return ""
+	}
+	if from == "" {
+		return "through " + to
+	}
+	if to == "" {
+		return "from " + from
+	}
+	return from + " \u2192 " + to
+}
+
+func derefTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}
+
+func humanBytes(n uint64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB"}
+	v := float64(n) / 1024
+	for i, u := range units {
+		if v < 1024 || i == len(units)-1 {
+			return fmt.Sprintf("%.1f %s", v, u)
+		}
+		v /= 1024
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+func humanDuration(d time.Duration) string {
+	if d < time.Second {
+		return d.Round(time.Millisecond).String()
+	}
+	s := int64(d.Round(time.Second).Seconds())
+	h, m, sec := s/3600, (s%3600)/60, s%60
+	if h > 0 {
+		if m == 0 && sec == 0 {
+			return fmt.Sprintf("%dhr", h)
+		}
+		if m == 0 {
+			return fmt.Sprintf("%dhr %dsec", h, sec)
+		}
+		if sec == 0 {
+			return fmt.Sprintf("%dhr %dmin", h, m)
+		}
+		return fmt.Sprintf("%dhr %dmin %dsec", h, m, sec)
+	}
+	if m > 0 {
+		if sec == 0 {
+			return fmt.Sprintf("%dmin", m)
+		}
+		return fmt.Sprintf("%dmin %dsec", m, sec)
+	}
+	return fmt.Sprintf("%dsec", sec)
+}
+
+func shortRunID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func summarizeJournalRuns(runs []journal.Run, artifacts map[string][]journal.Artifact) runDigest {
+	out := runDigest{Failures: []digestFailure{}, Jobs: []digestJob{}}
+	byJob := make(map[string]int)
+	for _, run := range runs {
+		switch run.Status {
+		case journal.StatusSucceeded:
+			out.Succeeded++
+		case journal.StatusFailed:
+			out.Failed++
+			out.Failures = append(out.Failures, digestFailure{
+				RunID: shortRunID(run.ID), Job: run.JobName,
+				At: run.FinishedAt.Format("Jan 2 15:04"), Category: run.ErrorCategory, Message: run.ErrorMessage,
+			})
+		default:
+			out.Other++
+		}
+		out.Runs++
+		idx, ok := byJob[run.JobName]
+		if !ok {
+			byJob[run.JobName] = len(out.Jobs)
+			out.Jobs = append(out.Jobs, digestJob{Name: run.JobName})
+			idx = len(out.Jobs) - 1
+		}
+		j := &out.Jobs[idx]
+		j.Runs++
+		if run.Status == journal.StatusSucceeded {
+			j.Succeeded++
+		} else if run.Status == journal.StatusFailed {
+			j.Failed++
+		}
+		if !run.StartedAt.IsZero() && !run.FinishedAt.IsZero() {
+			j.TotalNS += int64(run.FinishedAt.Sub(run.StartedAt))
+		}
+		for _, a := range artifacts[run.ID] {
+			j.Bytes += uint64(a.StoredSize)
+			j.Artifacts++
+		}
+	}
+	for i := range out.Jobs {
+		j := &out.Jobs[i]
+		out.Bytes += j.Bytes
+		out.Artifacts += j.Artifacts
+		out.TotalNS += j.TotalNS
+		if j.Runs > 0 {
+			j.AvgNS = j.TotalNS / int64(j.Runs)
+		}
+	}
+	var from, to time.Time
+	first := true
+	for _, run := range runs {
+		end := run.FinishedAt
+		if end.IsZero() {
+			end = run.QueuedAt
+		}
+		if first || run.QueuedAt.Before(from) {
+			from = run.QueuedAt
+		}
+		if first || end.After(to) {
+			to = end
+		}
+		first = false
+	}
+	if !first {
+		out.From = &from
+		out.To = &to
+	}
+	if out.Runs > 0 {
+		out.AvgNS = out.TotalNS / int64(out.Runs)
+	}
+	return out
+}
+
+func cmdJournalDigest(args []string) int {
+	fs := flag.NewFlagSet("journal digest", flag.ExitOnError)
+	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
+	jobName := fs.String("job", "", "Filter by job name")
+	status := fs.String("status", "", "Filter by status (Supporter)")
+	since := fs.String("since", "", "Show runs queued within a duration, such as 24h or 168h (Supporter)")
+	fromDate := fs.String("from", "", "Show runs queued at or after a date, such as 2026-12-01 (Supporter)")
+	toDate := fs.String("to", "", "Show runs queued at or before a date, such as 2026-12-08 (Supporter)")
+	limit := fs.Int("limit", 0, "Maximum runs to include")
+	format := fs.String("format", "text", "Output format (text|json)")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: journal digest: unexpected arguments")
+		return 1
+	}
+	filter, err := resolveHistoryFilter(*jobName, *status, *since, *fromDate, *toDate, *limit)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal digest: %v\n", err)
+		return 1
+	}
+	cfg := globalJournalConfig
+	cfg.StateDir = *stateDir
+	runs, err := journal.QueryHistory(context.Background(), cfg, filter)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal digest: %v\n", err)
+		return 1
+	}
+	if runs == nil {
+		runs = []journal.Run{}
+	}
+	store, err := journal.OpenConfig(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal digest: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+	noteJournalWindow(store, filter, "digest", len(runs))
+	artifacts := make(map[string][]journal.Artifact, len(runs))
+	for _, run := range runs {
+		arts, err := store.ArtifactsForRun(context.Background(), run.ID)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal digest: %v\n", err)
+			return 1
+		}
+		artifacts[run.ID] = arts
+	}
+	d := summarizeJournalRuns(runs, artifacts)
+	if *format == "json" {
+		data, err := json.MarshalIndent(d, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal digest: %v\n", err)
+			return 1
+		}
+		fmt.Println(string(data))
+		return 0
+	}
+	if *format != "text" {
+		fmt.Fprintf(os.Stderr, "ERROR: journal digest: unsupported format %q\n", *format)
+		return 1
+	}
+	if len(runs) == 0 {
+		if !filter.Since.IsZero() || !filter.Until.IsZero() {
+			fmt.Fprintln(os.Stdout, "No runs in the requested window")
+		} else {
+			fmt.Fprintln(os.Stdout, "No job runs found")
+		}
+		return 0
+	}
+	if label := digestWindowLabel(*since, *fromDate, *toDate); label != "" {
+		fmt.Fprintf(os.Stdout, "Journal digest: %s (%d runs)\n\n", label, d.Runs)
+	} else if period := digestPeriod(derefTime(d.From), derefTime(d.To)); period != "" {
+		fmt.Fprintf(os.Stdout, "Journal digest: %s (%d runs)\n\n", period, d.Runs)
+	} else {
+		fmt.Fprintf(os.Stdout, "Journal digest: %d runs\n\n", d.Runs)
+	}
+	fmt.Fprintf(os.Stdout, "OVERVIEW\n")
+	overview := fmt.Sprintf("%d succeeded", d.Succeeded)
+	if d.Failed > 0 {
+		overview += fmt.Sprintf(", %d failed", d.Failed)
+	}
+	if d.Other > 0 {
+		overview += fmt.Sprintf(", %d other", d.Other)
+	}
+	fmt.Fprintf(os.Stdout, "  runs:      %d (%s)\n", d.Runs, overview)
+	fmt.Fprintf(os.Stdout, "  data:      %s in %d artifacts\n", humanBytes(d.Bytes), d.Artifacts)
+	fmt.Fprintf(os.Stdout, "  runtime:   %s total, %s avg per run\n", humanDuration(time.Duration(d.TotalNS)), humanDuration(time.Duration(d.AvgNS)))
+	fmt.Fprintf(os.Stdout, "\nBY JOB\n")
+	fmt.Fprintf(os.Stdout, "%-20s %-6s %-14s %-10s %s\n", "JOB", "RUNS", "RESULT", "DATA", "AVG")
+	for _, j := range d.Jobs {
+		result := fmt.Sprintf("%d ok", j.Succeeded)
+		if j.Failed > 0 {
+			result += fmt.Sprintf(", %d failed", j.Failed)
+		}
+		fmt.Fprintf(os.Stdout, "%-20s %-6d %-14s %-10s %s avg\n", j.Name, j.Runs, result, humanBytes(j.Bytes), humanDuration(time.Duration(j.AvgNS)))
+	}
+	if len(d.Failures) > 0 {
+		fmt.Fprintf(os.Stdout, "\nFAILURES (%d)\n", len(d.Failures))
+		for _, f := range d.Failures {
+			msg := f.Message
+			if len(msg) > 60 {
+				msg = msg[:57] + "..."
+			}
+			if f.Category != "" {
+				if msg != "" {
+					msg = f.Category + ": " + msg
+				} else {
+					msg = f.Category
+				}
+			}
+			fmt.Fprintf(os.Stdout, "  %s  %-20s %s (%s)\n", f.At, f.Job, msg, f.RunID)
 		}
 	}
 	return 0

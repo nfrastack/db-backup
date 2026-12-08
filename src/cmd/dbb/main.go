@@ -498,23 +498,26 @@ Commands:
 		if journalCfg.Enabled != nil && !*journalCfg.Enabled {
 			globalJournalConfig.Disabled = true
 		}
-		if journalCfg.Capture != nil {
-			globalJournalCapture = *journalCfg.Capture
-		}
-		if journalCfg.Retention != nil {
-			if d, err := config.ParseRetention(*journalCfg.Retention); err == nil {
-				journal.SetTraceRetention(d)
-			} else {
-				log.Warn("startup", "invalid journal retention, using default", "value", *journalCfg.Retention)
+		tuned := journalCfg.Capture != nil || journalCfg.Retention != nil || journalCfg.HistoryRetention != nil
+		if tuned && license.Community() {
+			log.Warn("startup", "journal tuning requires a Supporter license; using defaults")
+		} else {
+			if journalCfg.Capture != nil {
+				globalJournalCapture = *journalCfg.Capture
 			}
-		}
-		if journalCfg.HistoryRetention != nil {
-			if d, err := config.ParseRetention(*journalCfg.HistoryRetention); err == nil {
-				if d > 0 {
+			if journalCfg.Retention != nil {
+				if d, err := config.ParseRetention(*journalCfg.Retention); err == nil {
+					journal.SetTraceRetention(d)
+				} else {
+					log.Warn("startup", "invalid journal retention, using default", "value", *journalCfg.Retention)
+				}
+			}
+			if journalCfg.HistoryRetention != nil {
+				if d, err := config.ParseRetention(*journalCfg.HistoryRetention); err != nil {
+					log.Warn("startup", "invalid journal history retention, keeping full history", "value", *journalCfg.HistoryRetention)
+				} else if d > 0 {
 					journal.SetHistoryRetention(d)
 				}
-			} else {
-				log.Warn("startup", "invalid journal history retention, keeping full history", "value", *journalCfg.HistoryRetention)
 			}
 		}
 	}

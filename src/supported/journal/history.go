@@ -88,6 +88,10 @@ func (s *Store) ListRuns(ctx context.Context, filter Filter) ([]journal.Run, err
 		where = append(where, "queued_at_ns >= ?")
 		args = append(args, filter.Since.UTC().UnixNano())
 	}
+	if !filter.Until.IsZero() {
+		where = append(where, "queued_at_ns <= ?")
+		args = append(args, filter.Until.UTC().UnixNano())
+	}
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 100
@@ -212,7 +216,7 @@ func init() {
 }
 
 func queryHistory(ctx context.Context, cfg journal.Config, filter journal.HistoryFilter) ([]journal.Run, error) {
-	advanced := filter.Status != "" || !filter.Since.IsZero()
+	advanced := filter.Status != "" || !filter.Since.IsZero() || !filter.Until.IsZero()
 	if advanced {
 		if _, err := license.RequireValidLicense(); err != nil {
 			return nil, fmt.Errorf("filtered history requires a Supporter license: %w", err)
@@ -233,6 +237,7 @@ func queryHistory(ctx context.Context, cfg journal.Config, filter journal.Histor
 			JobName: filter.JobName,
 			Status:  filter.Status,
 			Since:   filter.Since,
+			Until:   filter.Until,
 			Limit:   filter.Limit,
 		})
 	}
