@@ -32,7 +32,7 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("execution schema version %d is newer than supported version 1", version)
 	}
 	if version == 1 {
-		return ensureInstanceColumns(ctx, db)
+		return nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
