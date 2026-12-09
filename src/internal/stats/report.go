@@ -6,6 +6,8 @@ package stats
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -118,6 +120,7 @@ func (b *ReportBuilder) Build(cfg *config.Config) (string, error) {
 	if b.opts.Runtime.Container {
 		vs = append(vs, "m="+b.imageVersionCode())
 	}
+	vs = append(vs, "q="+b.journalCode(cfg))
 	if len(jobs) > 0 {
 		vs = append(vs, "j="+strings.Join(jobs, "|"))
 	}
@@ -229,6 +232,41 @@ func (b *ReportBuilder) encodeJob(job config.JobConfig, outcomes map[string]*Job
 		itoa(compLevel),
 		servers,
 	}, ":")
+}
+
+// journal enabled, retention, history retention, size
+func (b *ReportBuilder) journalCode(cfg *config.Config) string {
+	enabled := flagYes
+	capture, retention, histret := "", "", ""
+	if jc := cfg.Journal; jc != nil {
+		if jc.Enabled != nil && !*jc.Enabled {
+			enabled = flagNo
+		}
+		if jc.Capture != nil {
+			capture = captureCode(*jc.Capture)
+		}
+		if jc.Retention != nil {
+			retention = *jc.Retention
+		}
+		if jc.HistoryRetention != nil {
+			histret = *jc.HistoryRetention
+		}
+	}
+	return strings.Join([]string{enabled, capture, retention, histret, itoa64(journalSizeKB())}, ":")
+}
+
+func journalSizeKB() int64 {
+	dir := journalBaseDir()
+	if dir == "" {
+		return 0
+	}
+	var total int64
+	for _, name := range []string{"dbb.db", "dbb.db-wal", "dbb.db-shm"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			total += info.Size()
+		}
+	}
+	return toKB(total)
 }
 
 func (b *ReportBuilder) imageVersionCode() string {

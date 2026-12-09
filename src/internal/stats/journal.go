@@ -65,6 +65,7 @@ var (
 	journalMu       sync.Mutex
 	journalDir      string
 	journalDisabled bool
+	journalStateDir string
 )
 
 // one operation/trigger bucket in a submit window
@@ -201,14 +202,25 @@ func Record(o Outcome) {
 	_, _ = fp.Write(append(line, '\n'))
 }
 
-// fetch journaldir. empty diables
 func SetJournalDir(path string) {
 	journalMu.Lock()
 	defer journalMu.Unlock()
 	journalDir = path
 }
 
-// journal only can operate when stats.enabled=true
+// base state dir (dbb.db)
+func setJournalStateDir(path string) {
+	journalMu.Lock()
+	defer journalMu.Unlock()
+	journalStateDir = path
+}
+
+func journalBaseDir() string {
+	journalMu.Lock()
+	defer journalMu.Unlock()
+	return journalStateDir
+}
+
 func SetJournalDisabled(d bool) {
 	journalMu.Lock()
 	defer journalMu.Unlock()
