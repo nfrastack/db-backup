@@ -86,7 +86,7 @@ type Task struct {
 	RunID         string
 	TaskID        string
 	TaskSeq       int
-	Kind          string
+	Phase         string `json:"phase"`
 	Name          string
 	Status        string
 	Attempt       int
@@ -606,8 +606,8 @@ func (s *Store) CreateTask(ctx context.Context, task Task) error {
 	if task.TaskSeq < 1 {
 		return errors.New("task sequence must be positive")
 	}
-	if task.Kind == "" {
-		task.Kind = "phase"
+	if task.Phase == "" {
+		task.Phase = "phase"
 	}
 	if task.Name == "" {
 		task.Name = task.TaskID
@@ -631,16 +631,16 @@ func (s *Store) CreateTask(ctx context.Context, task Task) error {
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO run_tasks
-		(run_id, task_id, task_seq, kind, name, status, attempt, depends_on_json, queued_at_ns,
+		(run_id, task_id, task_seq, phase, name, status, attempt, depends_on_json, queued_at_ns,
 		 metrics_json, created_at_ns, updated_at_ns)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		task.RunID, task.TaskID, task.TaskSeq, task.Kind, task.Name, StatusQueued,
+		task.RunID, task.TaskID, task.TaskSeq, task.Phase, task.Name, StatusQueued,
 		task.Attempt, task.DependsOnJSON, task.QueuedAt.UTC().UnixNano(), task.MetricsJSON,
 		now.UnixNano(), now.UnixNano())
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)
 	}
-	payload, err := encodePayload(map[string]any{"task_id": task.TaskID, "task_seq": task.TaskSeq, "kind": task.Kind})
+	payload, err := encodePayload(map[string]any{"task_id": task.TaskID, "task_seq": task.TaskSeq, "phase": task.Phase})
 	if err != nil {
 		return err
 	}
@@ -731,7 +731,7 @@ func (s *Store) FinishTask(ctx context.Context, runID, taskID, status, category,
 
 func (s *Store) TasksForRun(ctx context.Context, runID string) ([]Task, error) {
 	rows, err := s.query(ctx, `SELECT
-		id, run_id, task_id, task_seq, kind, name, status, attempt, depends_on_json,
+		id, run_id, task_id, task_seq, phase, name, status, attempt, depends_on_json,
 		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json
 		FROM run_tasks WHERE run_id = ? ORDER BY task_seq, id`, runID)
 	if err != nil {
@@ -744,7 +744,7 @@ func (s *Store) TasksForRun(ctx context.Context, runID string) ([]Task, error) {
 		var queuedAt int64
 		var startedAt, finishedAt sql.NullInt64
 		if err := rows.Scan(
-			&task.ID, &task.RunID, &task.TaskID, &task.TaskSeq, &task.Kind, &task.Name,
+			&task.ID, &task.RunID, &task.TaskID, &task.TaskSeq, &task.Phase, &task.Name,
 			&task.Status, &task.Attempt, &task.DependsOnJSON, &queuedAt, &startedAt, &finishedAt,
 			&task.ErrorCategory, &task.ErrorMessage, &task.MetricsJSON,
 		); err != nil {

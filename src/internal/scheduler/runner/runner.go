@@ -60,7 +60,7 @@ type TaskEvent struct {
 	RunID         string
 	TaskID        string
 	TaskSeq       int
-	Kind          string
+	Phase         string
 	Name          string
 	Status        string
 	Attempt       int
@@ -547,7 +547,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		}
 		emitTaskEvent(job, TaskEvent{
 			Action: action, RunID: job.RunID, TaskID: taskID, TaskSeq: taskSeqByID[taskID],
-			Kind: "phase", Name: taskNameByID[taskID], Status: status, Attempt: 1,
+			Phase: "phase", Name: taskNameByID[taskID], Status: status, Attempt: 1,
 			OccurredAt: time.Now().UTC(), ErrorCategory: category, ErrorMessage: message,
 		})
 	}
@@ -575,7 +575,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		taskNameByID[taskID] = name
 		emitTaskEvent(job, TaskEvent{
 			Action: "create", RunID: job.RunID, TaskID: taskID, TaskSeq: seq,
-			Kind: "phase", Name: name, Status: "queued", Attempt: 1, OccurredAt: time.Now().UTC(),
+			Phase: "phase", Name: name, Status: "queued", Attempt: 1, OccurredAt: time.Now().UTC(),
 		})
 	}
 	addTask("dump", 1, "Dump")
@@ -648,7 +648,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		if taskProgressEnabled(job) {
 			emitTaskEvent(job, TaskEvent{
 				Action: "progress", RunID: job.RunID, TaskID: phaseTaskID("dump"), TaskSeq: taskSeqByID[phaseTaskID("dump")],
-				Kind: "phase", Name: taskNameByID[phaseTaskID("dump")], Status: "running", Attempt: 1,
+				Phase: "phase", Name: taskNameByID[phaseTaskID("dump")], Status: "running", Attempt: 1,
 				OccurredAt: time.Now().UTC(), Message: db + "." + table,
 			})
 		}
@@ -1209,7 +1209,7 @@ func emitTaskEvent(job config.JobConfig, event TaskEvent) {
 	}
 	fields := []any{
 		"status", event.Status, "task_id", event.TaskID, "task_seq", event.TaskSeq,
-		"task_kind", event.Kind, "task_name", event.Name,
+		"task_phase", event.Phase, "task_name", event.Name,
 	}
 	if event.ErrorCategory != "" {
 		fields = append(fields, "error_category", event.ErrorCategory)

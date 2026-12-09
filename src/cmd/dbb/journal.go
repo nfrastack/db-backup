@@ -121,7 +121,7 @@ func recordJournalTask(event runner.TaskEvent) {
 	case "create":
 		err = store.CreateTask(ctx, journal.Task{
 			RunID: event.RunID, TaskID: event.TaskID, TaskSeq: event.TaskSeq,
-			Kind: event.Kind, Name: event.Name, Attempt: event.Attempt,
+			Phase: event.Phase, Name: event.Name, Attempt: event.Attempt,
 			QueuedAt: event.OccurredAt, MetricsJSON: event.MetricsJSON,
 		})
 	case "start":
