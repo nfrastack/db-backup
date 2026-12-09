@@ -31,7 +31,7 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("execution schema version %d is newer than supported version 1", version)
 	}
 	if version == 1 {
-		return renameLegacyKindColumn(ctx, db)
+		return nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -46,21 +46,6 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit execution schema migration: %w", err)
-	}
-	return nil
-}
-
-// tmp shim
-func renameLegacyKindColumn(ctx context.Context, db *sql.DB) error {
-	var legacy int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('run_tasks') WHERE name = 'kind'").Scan(&legacy); err != nil {
-		return fmt.Errorf("inspect run_tasks columns: %w", err)
-	}
-	if legacy == 0 {
-		return nil
-	}
-	if _, err := db.ExecContext(ctx, "ALTER TABLE run_tasks RENAME COLUMN kind TO phase"); err != nil {
-		return fmt.Errorf("rename legacy kind column: %w", err)
 	}
 	return nil
 }
