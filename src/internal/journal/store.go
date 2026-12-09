@@ -599,6 +599,62 @@ func (s *Store) Events(ctx context.Context, runID string, limit int) ([]Event, e
 	return events, rows.Err()
 }
 
+type EventFilter struct {
+	RunID string
+	Since time.Time
+	Until time.Time
+	Types []string
+	Limit int
+}
+
+func (s *Store) EventsFiltered(ctx context.Context, filter EventFilter) ([]Event, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 1000
+	}
+	query := `SELECT id, run_id, sequence, type, actor, occurred_at_ns, payload_json
+		FROM run_events WHERE 1 = 1`
+	var args []any
+	if filter.RunID != "" {
+		query += " AND run_id = ?"
+		args = append(args, filter.RunID)
+	}
+	if !filter.Since.IsZero() {
+		query += " AND occurred_at_ns >= ?"
+		args = append(args, filter.Since.UTC().UnixNano())
+	}
+	if !filter.Until.IsZero() {
+		query += " AND occurred_at_ns <= ?"
+		args = append(args, filter.Until.UTC().UnixNano())
+	}
+	if len(filter.Types) > 0 {
+		placeholders := make([]string, len(filter.Types))
+		for i, eventType := range filter.Types {
+			placeholders[i] = "?"
+			args = append(args, eventType)
+		}
+		query += " AND type IN (" + strings.Join(placeholders, ", ") + ")"
+	}
+	query += " ORDER BY occurred_at_ns, sequence, id LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list filtered events: %w", err)
+	}
+	defer rows.Close()
+	var events []Event
+	for rows.Next() {
+		var event Event
+		var occurredAt int64
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.PayloadJSON); err != nil {
+			return nil, fmt.Errorf("scan run event: %w", err)
+		}
+		event.OccurredAt = time.Unix(0, occurredAt).UTC()
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
 func (s *Store) CreateTask(ctx context.Context, task Task) error {
 	if task.RunID == "" || task.TaskID == "" {
 		return errors.New("task run id and task id are required")

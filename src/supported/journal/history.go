@@ -29,6 +29,8 @@ type ArtifactFilter = journal.ArtifactFilter
 
 type Event = journal.Event
 
+type EventFilter = journal.EventFilter
+
 type Store struct {
 	db      *sql.DB
 	dialect journal.Dialect
@@ -209,10 +211,59 @@ func (s *Store) Events(ctx context.Context, runID string, limits ...int) ([]Even
 	return events, rows.Err()
 }
 
+func (s *Store) EventsFiltered(ctx context.Context, filter EventFilter) ([]Event, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 1000
+	}
+	query := `SELECT id, run_id, sequence, type, actor, occurred_at_ns, payload_json
+		FROM run_events WHERE 1 = 1`
+	var args []any
+	if filter.RunID != "" {
+		query += " AND run_id = ?"
+		args = append(args, filter.RunID)
+	}
+	if !filter.Since.IsZero() {
+		query += " AND occurred_at_ns >= ?"
+		args = append(args, filter.Since.UTC().UnixNano())
+	}
+	if !filter.Until.IsZero() {
+		query += " AND occurred_at_ns <= ?"
+		args = append(args, filter.Until.UTC().UnixNano())
+	}
+	if len(filter.Types) > 0 {
+		placeholders := make([]string, len(filter.Types))
+		for i, eventType := range filter.Types {
+			placeholders[i] = "?"
+			args = append(args, eventType)
+		}
+		query += " AND type IN (" + strings.Join(placeholders, ", ") + ")"
+	}
+	query += " ORDER BY occurred_at_ns, sequence, id LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list filtered events: %w", err)
+	}
+	defer rows.Close()
+	var events []Event
+	for rows.Next() {
+		var event Event
+		var occurredAt int64
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.PayloadJSON); err != nil {
+			return nil, fmt.Errorf("scan run event: %w", err)
+		}
+		event.OccurredAt = time.Unix(0, occurredAt).UTC()
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
 func init() {
 	journal.SetHistoryProvider(queryHistory)
 	journal.SetArtifactHistoryProvider(queryArtifacts)
 	journal.SetEventProvider(queryEvents)
+	journal.SetEventWindowProvider(queryEventsWindow)
 }
 
 func queryHistory(ctx context.Context, cfg journal.Config, filter journal.HistoryFilter) ([]journal.Run, error) {
@@ -257,6 +308,18 @@ func queryEvents(ctx context.Context, cfg journal.Config, runID string, limit in
 		return nil, err
 	}
 	return store.Events(ctx, runID, limit)
+}
+
+func queryEventsWindow(ctx context.Context, cfg journal.Config, filter journal.EventFilter) ([]journal.Event, error) {
+	if _, err := license.RequireValidLicense(); err != nil {
+		return nil, fmt.Errorf("full event export requires a Supporter license: %w", err)
+	}
+	store, err := OpenConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	return store.EventsFiltered(ctx, filter)
 }
 
 func queryArtifacts(ctx context.Context, cfg journal.Config, filter journal.ArtifactFilter) ([]journal.Artifact, error) {

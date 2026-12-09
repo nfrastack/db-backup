@@ -80,6 +80,24 @@ func QueryEvents(ctx context.Context, cfg Config, runID string, limit int) ([]Ev
 	return eventProvider(ctx, cfg, runID, limit)
 }
 
+var FailedEventTypes = []string{StatusFailed, StatusTimedOut, "task_" + StatusFailed, "task_" + StatusTimedOut}
+
+type EventWindowProvider func(context.Context, Config, EventFilter) ([]Event, error)
+
+var eventWindowProvider EventWindowProvider = func(context.Context, Config, EventFilter) ([]Event, error) {
+	return nil, fmt.Errorf("full event export requires a Supporter license")
+}
+
+func SetEventWindowProvider(provider EventWindowProvider) {
+	if provider != nil {
+		eventWindowProvider = provider
+	}
+}
+
+func QueryEventsWindow(ctx context.Context, cfg Config, filter EventFilter) ([]Event, error) {
+	return eventWindowProvider(ctx, cfg, filter)
+}
+
 type ArtifactHistoryProvider func(context.Context, Config, ArtifactFilter) ([]Artifact, error)
 
 var artifactHistoryProvider ArtifactHistoryProvider = CommunityArtifactHistory

@@ -473,6 +473,8 @@ func cmdExport(args []string) int {
 	databaseName := fs.String("database", "", "Filter artifacts by database name")
 	storageKey := fs.String("storage", "", "Filter artifacts by storage destination (supporter)")
 	runID := fs.String("run", "", "Export events for a run ID")
+	typeFilter := fs.String("type", "", "Filter events by type (comma-separated, eg task_failed,run_failed)")
+	failedOnly := fs.Bool("failed", false, "Only show failure events")
 	limit := fs.Int("limit", 0, "Maximum rows to return")
 	format := fs.String("format", "text", "Output format (text|json|csv)")
 	output := fs.String("output", "", "Write to a file instead of stdout")
@@ -485,8 +487,8 @@ func cmdExport(args []string) int {
 		fmt.Fprintf(os.Stderr, "ERROR: export: unknown export target %q (runs|artifacts|events)\n", what)
 		return 1
 	}
-	if what != "runs" && (*fromDate != "" || *toDate != "") {
-		fmt.Fprintln(os.Stderr, "ERROR: export: --from/--to only apply to export runs")
+	if what != "runs" && what != "events" && (*fromDate != "" || *toDate != "") {
+		fmt.Fprintln(os.Stderr, "ERROR: export: --from/--to only apply to export runs and events")
 		return 1
 	}
 	if what == "runs" && (*databaseName != "" || *storageKey != "" || *runID != "") {
@@ -494,12 +496,16 @@ func cmdExport(args []string) int {
 		return 1
 	}
 	if what == "events" {
-		if *runID == "" {
-			fmt.Fprintln(os.Stderr, "ERROR: export: exporting events requires --run")
+		if *runID != "" && (*since != "" || *fromDate != "" || *toDate != "") {
+			fmt.Fprintln(os.Stderr, "ERROR: export: --run cannot be combined with --since/--from/--to")
 			return 1
 		}
-		if *jobName != "" || *status != "" || *since != "" || *databaseName != "" || *storageKey != "" {
-			fmt.Fprintln(os.Stderr, "ERROR: export: event export only supports --run and --limit")
+		if *runID == "" && *since == "" && *fromDate == "" && *toDate == "" {
+			fmt.Fprintln(os.Stderr, "ERROR: export: exporting events requires --run or a time window (--since, --from/--to)")
+			return 1
+		}
+		if *jobName != "" || *status != "" || *databaseName != "" || *storageKey != "" {
+			fmt.Fprintln(os.Stderr, "ERROR: export: event export only supports --run or a time window, with --type, --failed and --limit")
 			return 1
 		}
 	}
@@ -558,8 +564,24 @@ func cmdExport(args []string) int {
 			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "artifacts", nil, artifacts)
 		}
 	case "events":
+		eventWindow, filterErr := resolveHistoryFilter("", "", *since, *fromDate, *toDate, *limit)
+		if filterErr != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: export: %v\n", filterErr)
+			return 1
+		}
+		var eventTypes []string
+		if *failedOnly {
+			eventTypes = append(eventTypes, journal.FailedEventTypes...)
+		}
+		for _, eventType := range strings.Split(*typeFilter, ",") {
+			if eventType = strings.TrimSpace(eventType); eventType != "" {
+				eventTypes = append(eventTypes, eventType)
+			}
+		}
 		var events []journal.Event
-		events, err = journal.QueryEvents(context.Background(), cfg, *runID, *limit)
+		events, err = journal.QueryEventsWindow(context.Background(), cfg, journal.EventFilter{
+			RunID: *runID, Since: eventWindow.Since, Until: eventWindow.Until, Types: eventTypes, Limit: *limit,
+		})
 		if err == nil {
 			err = writeEventHistory(writer, strings.ToLower(*format), events)
 		}
