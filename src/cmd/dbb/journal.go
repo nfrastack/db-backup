@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -278,6 +279,8 @@ func cmdJournal(args []string) int {
 			return cmdJournalSupport(args[1:])
 		case "digest":
 			return cmdJournalDigest(args[1:])
+		case "health":
+			return cmdJournalHealth(args[1:])
 		default:
 			return cmdJournalRun(args[0], args[1:])
 		}
@@ -1325,4 +1328,114 @@ func cmdJournalDigest(args []string) int {
 		}
 	}
 	return 0
+}
+
+type journalHealth struct {
+	Path          string     `json:"path"`
+	SizeBytes     int64      `json:"size_bytes"`
+	Runs          int        `json:"runs"`
+	OldestRun     *time.Time `json:"oldest_run,omitempty"`
+	NewestRun     *time.Time `json:"newest_run,omitempty"`
+	Events        int        `json:"events"`
+	Tasks         int        `json:"tasks"`
+	Artifacts     int        `json:"artifacts"`
+	ArtifactBytes int64      `json:"artifact_bytes"`
+}
+
+func cmdJournalHealth(args []string) int {
+	fs := flag.NewFlagSet("journal health", flag.ExitOnError)
+	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
+	format := fs.String("format", "text", "Output format (text|json)")
+	output := fs.String("output", "", "Write to a file instead of stdout")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: journal health: unexpected arguments")
+		return 1
+	}
+	cfg := globalJournalConfig
+	cfg.StateDir = *stateDir
+	store, err := journal.OpenConfig(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal health: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+	ctx := context.Background()
+	oldest, newest, total, err := store.RunBounds(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal health: %v\n", err)
+		return 1
+	}
+	events, err := store.CountEvents(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal health: %v\n", err)
+		return 1
+	}
+	tasks, err := store.CountTasks(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal health: %v\n", err)
+		return 1
+	}
+	artifacts, artifactBytes, err := store.ArtifactTotals(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: journal health: %v\n", err)
+		return 1
+	}
+	dbPath := filepath.Join(cfg.StateDir, "dbb.db")
+	var sizeBytes int64
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if info, err := os.Stat(dbPath + suffix); err == nil {
+			sizeBytes += info.Size()
+		}
+	}
+	h := journalHealth{
+		Path: dbPath, SizeBytes: sizeBytes, Runs: total,
+		Events: events, Tasks: tasks, Artifacts: artifacts, ArtifactBytes: artifactBytes,
+	}
+	if total > 0 {
+		h.OldestRun, h.NewestRun = &oldest, &newest
+	}
+	writer := io.Writer(os.Stdout)
+	if *output != "" && *output != "-" {
+		file, err := os.OpenFile(*output, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal health: %v\n", err)
+			return 1
+		}
+		defer file.Close()
+		if err := os.Chmod(*output, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal health: %v\n", err)
+			return 1
+		}
+		writer = file
+	}
+	switch strings.ToLower(*format) {
+	case "json":
+		data, err := json.MarshalIndent(h, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal health: %v\n", err)
+			return 1
+		}
+		if _, err := fmt.Fprintln(writer, string(data)); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal health: %v\n", err)
+			return 1
+		}
+		return 0
+	case "text", "human", "":
+		fmt.Fprintf(writer, "Journal: %s\n", h.Path)
+		fmt.Fprintf(writer, "  size:      %s on disk\n", humanBytes(uint64(h.SizeBytes)))
+		if h.Runs > 0 {
+			fmt.Fprintf(writer, "  runs:      %d (oldest %s, newest %s)\n",
+				h.Runs, h.OldestRun.Format("2006-01-02"), h.NewestRun.Format("2006-01-02"))
+		} else {
+			fmt.Fprintln(writer, "  runs:      0 (no runs retained)")
+		}
+		fmt.Fprintf(writer, "  events:    %d\n", h.Events)
+		fmt.Fprintf(writer, "  tasks:     %d\n", h.Tasks)
+		fmt.Fprintf(writer, "  artifacts: %d (%s stored)\n", h.Artifacts, humanBytes(uint64(h.ArtifactBytes)))
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "ERROR: journal health: unsupported format %q\n", *format)
+		return 1
+	}
 }

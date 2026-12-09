@@ -400,6 +400,29 @@ func (s *Store) RunBounds(ctx context.Context) (oldest, newest time.Time, total 
 	return time.Unix(0, minNS).UTC(), time.Unix(0, maxNS).UTC(), total, nil
 }
 
+func (s *Store) CountEvents(ctx context.Context) (int, error) {
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM run_events`).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count events: %w", err)
+	}
+	return total, nil
+}
+
+func (s *Store) CountTasks(ctx context.Context) (int, error) {
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM run_tasks`).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count tasks: %w", err)
+	}
+	return total, nil
+}
+
+func (s *Store) ArtifactTotals(ctx context.Context) (count int, storedBytes int64, err error) {
+	if err := s.queryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(stored_size), 0) FROM run_artifacts`).Scan(&count, &storedBytes); err != nil {
+		return 0, 0, fmt.Errorf("artifact totals: %w", err)
+	}
+	return count, storedBytes, nil
+}
+
 func (s *Store) RecentRuns(ctx context.Context, jobName string) ([]Run, error) {
 	query := `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,
