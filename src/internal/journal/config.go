@@ -50,9 +50,6 @@ func OpenConfig(cfg Config) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{db: db, dialect: dialect, instanceID: resolveInstanceID(cfg)}
-	if !cfg.ReadOnly {
-		backfillInstanceID(context.Background(), store)
-	}
 	return store, nil
 }
 
@@ -69,21 +66,6 @@ func resolveInstanceID(cfg Config) string {
 		return ""
 	}
 	return id
-}
-
-func backfillInstanceID(ctx context.Context, s *Store) {
-	if s.instanceID == "" {
-		return
-	}
-	_, _ = s.db.ExecContext(ctx, rebind(s.dialect,
-		`UPDATE run_events SET instance_id = (SELECT instance_id FROM runs WHERE runs.id = run_events.run_id) WHERE instance_id = ''`))
-	for _, q := range []string{
-		`UPDATE runs SET instance_id = ? WHERE instance_id = ''`,
-		`UPDATE tool_events SET instance_id = ? WHERE instance_id = ''`,
-		`UPDATE run_events SET instance_id = ? WHERE instance_id = ''`,
-	} {
-		_, _ = s.db.ExecContext(ctx, rebind(s.dialect, q), s.instanceID)
-	}
 }
 
 func OpenDB(cfg Config) (*sql.DB, Dialect, error) {

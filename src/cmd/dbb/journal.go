@@ -913,6 +913,24 @@ func cmdJournalRun(runID string, args []string) int {
 		return 1
 	}
 	runID = run.ID
+	if _, err := license.RequireValidLicense(); err != nil {
+		recent, err := store.RecentRuns(ctx, "")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal: %v\n", err)
+			return 1
+		}
+		within := false
+		for _, r := range recent {
+			if r.ID == runID {
+				within = true
+				break
+			}
+		}
+		if !within {
+			fmt.Fprintf(os.Stderr, "ERROR: journal: run %q is outside range - use `journal support %s` for the summary or unlock full history with a Supporter license\n", runID, runID)
+			return 1
+		}
+	}
 	tasks, err := store.TasksForRun(ctx, runID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: journal: %v\n", err)
@@ -932,7 +950,7 @@ func cmdJournalRun(runID string, args []string) int {
 	var events []journal.Event
 	if *trace {
 		if _, err := license.RequireValidLicense(); err != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: journal: --trace requires a Supporter license; use `journal support %s` for the Community summary\n", runID)
+			fmt.Fprintf(os.Stderr, "ERROR: journal: --trace requires a Supporter license - use `journal support %s` for the Community summary\n", runID)
 			return 1
 		}
 		if *traceLimit <= 0 || *traceLimit > 10000 {

@@ -1,25 +1,33 @@
 ## dev
 
-   ### Changed
-     - fail backups when sidecar storage fails while retaining the intended artifact metadata in the journal
-     - logging changes
-       - keep log_events, log_progress, log.task_events, and log.task_progress as deprecated aliases until 5.4
-       - move task logging options under log.events and log.progress globally, in defaults, and per job
+This minor release brings the execution journal, a locally stored database that records every backup job run (scheduled, run-once, and manual) along with tool version events and artifact metadata for operational visibility and historical reporting.  Each run now records its status, per phase tasks with structured error details, and checksummed artifact metadata, giving you the capability of seeing what ran, what failed, and what was produced without digging through log files.
+If you are only logging minimally to your console and file logs, and an error occurs, the detailed trace is tracked in the event of an error making troubleshooting and the support process smoother.
 
-   ### Added
-     - add advanced history lookup (supporter)
-     - add container task logging environment options
-     - add execution journal
-     - add internal job tracing
-     - add structured run tasks and toggleable task event/progress logging
-     - add `journal.capture` (default `warn`)
-     - add `journal.retention` (trace detail defaults to longest job `retention.within`)
-     - add `journal.history_retention` (Supporter)
-     - stamp id on every journal run and event
-     - add redacted support summaries full event export (supporter)
-     - add journal.history export
-     - flush buffered detail on finish and prune it after retention
-     - mirror sidecar metadata, hashes, and checksums into the journal
+The community build keeps the latest 10 runs while supporters get the full picture with chronological
+event traces, windowed exports across any time range, digest summaries, and configurable capture and retention controls.
+
+What allows this is the addition of structured task logs that correlate with session, run, and task identifiers, container options for controlling task logging, and a stable instance identity stamped on every run and event so history stays attributable when hostnames change or containers restart. The journal is enabled by default and can be switched off if for some reason you don't find this useful. Have a peek at the `dbb status` and `dbb journal` commands.
+
+If this software is working for you, consider supporting it. Most of the feature set is free, any sort of support helps. I do not have a consistent day job and searching for new opportunities. If you have any lets talk! at hello@nfrastack.com
+
+  ## Breaking Changes and deprecations
+    - Backups now fail when sidecar storage fails instead of succeeding without metadata. The journal stil tracks this information.
+    - Task logging options reside under log.events and log.progress globally, in defaults and per job
+      - log_events, log_progress, log.task_events, and log.task_progress are deprecated and will be removed in 5.4
+
+  ### Added
+    - add execution journal, enabled by default with an off switch
+      - add run reports with task timelines, errors, and artifact destinations
+      - add structured run tasks with per-database phase tracking and toggleable task event and progress logging
+      - add container task logging environment options
+      - add journal.capture (default warn) keeping warn-and-up lines in every run while buffering the full debug context per run
+      - add journal.retention (defaults to the longest retention.within) controlling how long sub-floor trace detail is kept
+      - add journal.history_retention letting supporters age out whole runs
+      - add redacted support summaries safe to attach to support tickets, and full event export for supporters
+      - add journal export to text, json, and csv for runs, artifacts, and events, with windowed export across any time range plus failure and type filters
+      - add journal digest with totals, per-job averages, and failure lists over any window or since a period
+      - add journal health showing state file size, counts, and retained range at a glance
+      - add stable instance identity stamped on every run and event so history stays attributable when hostnames change or containers restart
 
 
 ## 5.1.2 2026-12-07 <code at nfrastack dot com>

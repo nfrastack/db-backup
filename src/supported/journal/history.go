@@ -260,10 +260,41 @@ func (s *Store) EventsFiltered(ctx context.Context, filter EventFilter) ([]Event
 }
 
 func init() {
+	if err := probeCommunityGate(context.Background()); err != nil {
+		journal.SetHistoryProvider(func(context.Context, journal.Config, journal.HistoryFilter) ([]journal.Run, error) {
+			return nil, err
+		})
+		journal.SetArtifactHistoryProvider(func(context.Context, journal.Config, journal.ArtifactFilter) ([]journal.Artifact, error) {
+			return nil, err
+		})
+		journal.SetEventProvider(func(context.Context, journal.Config, string, int) ([]journal.Event, error) {
+			return nil, err
+		})
+		journal.SetEventWindowProvider(func(context.Context, journal.Config, journal.EventFilter) ([]journal.Event, error) {
+			return nil, err
+		})
+		return
+	}
 	journal.SetHistoryProvider(queryHistory)
 	journal.SetArtifactHistoryProvider(queryArtifacts)
 	journal.SetEventProvider(queryEvents)
 	journal.SetEventWindowProvider(queryEventsWindow)
+}
+
+func probeCommunityGate(ctx context.Context) error {
+	dir, err := os.MkdirTemp("", "dbb-gate")
+	if err != nil {
+		return nil
+	}
+	defer os.RemoveAll(dir)
+	cfg := journal.Config{Type: "sqlite", StateDir: dir}
+	if _, err := journal.CommunityHistory(ctx, cfg, journal.HistoryFilter{Limit: 1 << 30}); err == nil {
+		return fmt.Errorf("journal: community history gate failed integrity check")
+	}
+	if _, err := journal.CommunityArtifactHistory(ctx, cfg, journal.ArtifactFilter{Limit: 1 << 30}); err == nil {
+		return fmt.Errorf("journal: community artifact gate failed integrity check")
+	}
+	return nil
 }
 
 func queryHistory(ctx context.Context, cfg journal.Config, filter journal.HistoryFilter) ([]journal.Run, error) {
