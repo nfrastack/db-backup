@@ -1207,6 +1207,7 @@ func cmdJournalDigest(args []string) int {
 	toDate := fs.String("to", "", "Show runs queued at or before a date, such as 2026-12-08 (Supporter)")
 	limit := fs.Int("limit", 0, "Maximum runs to include")
 	format := fs.String("format", "text", "Output format (text|json)")
+	output := fs.String("output", "", "Write to a file instead of stdout")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "ERROR: journal digest: unexpected arguments")
@@ -1219,6 +1220,20 @@ func cmdJournalDigest(args []string) int {
 	}
 	cfg := globalJournalConfig
 	cfg.StateDir = *stateDir
+	writer := io.Writer(os.Stdout)
+	if *output != "" && *output != "-" {
+		file, err := os.OpenFile(*output, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal digest: %v\n", err)
+			return 1
+		}
+		defer file.Close()
+		if err := os.Chmod(*output, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal digest: %v\n", err)
+			return 1
+		}
+		writer = file
+	}
 	runs, err := journal.QueryHistory(context.Background(), cfg, filter)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: journal digest: %v\n", err)
@@ -1250,7 +1265,7 @@ func cmdJournalDigest(args []string) int {
 			fmt.Fprintf(os.Stderr, "ERROR: journal digest: %v\n", err)
 			return 1
 		}
-		fmt.Println(string(data))
+		_, err = fmt.Fprintln(writer, string(data))
 		return 0
 	}
 	if *format != "text" {
@@ -1259,20 +1274,20 @@ func cmdJournalDigest(args []string) int {
 	}
 	if len(runs) == 0 {
 		if !filter.Since.IsZero() || !filter.Until.IsZero() {
-			fmt.Fprintln(os.Stdout, "No runs in the requested window")
+			fmt.Fprintln(writer, "No runs in the requested window")
 		} else {
-			fmt.Fprintln(os.Stdout, "No job runs found")
+			fmt.Fprintln(writer, "No job runs found")
 		}
 		return 0
 	}
 	if label := digestWindowLabel(*since, *fromDate, *toDate); label != "" {
-		fmt.Fprintf(os.Stdout, "Journal digest: %s (%d runs)\n\n", label, d.Runs)
+		fmt.Fprintf(writer, "Journal digest: %s (%d runs)\n\n", label, d.Runs)
 	} else if period := digestPeriod(derefTime(d.From), derefTime(d.To)); period != "" {
-		fmt.Fprintf(os.Stdout, "Journal digest: %s (%d runs)\n\n", period, d.Runs)
+		fmt.Fprintf(writer, "Journal digest: %s (%d runs)\n\n", period, d.Runs)
 	} else {
-		fmt.Fprintf(os.Stdout, "Journal digest: %d runs\n\n", d.Runs)
+		fmt.Fprintf(writer, "Journal digest: %d runs\n\n", d.Runs)
 	}
-	fmt.Fprintf(os.Stdout, "OVERVIEW\n")
+	fmt.Fprintf(writer, "OVERVIEW\n")
 	overview := fmt.Sprintf("%d succeeded", d.Succeeded)
 	if d.Failed > 0 {
 		overview += fmt.Sprintf(", %d failed", d.Failed)
@@ -1280,20 +1295,20 @@ func cmdJournalDigest(args []string) int {
 	if d.Other > 0 {
 		overview += fmt.Sprintf(", %d other", d.Other)
 	}
-	fmt.Fprintf(os.Stdout, "  runs:      %d (%s)\n", d.Runs, overview)
-	fmt.Fprintf(os.Stdout, "  data:      %s in %d artifacts\n", humanBytes(d.Bytes), d.Artifacts)
-	fmt.Fprintf(os.Stdout, "  runtime:   %s total, %s avg per run\n", humanDuration(time.Duration(d.TotalNS)), humanDuration(time.Duration(d.AvgNS)))
-	fmt.Fprintf(os.Stdout, "\nBY JOB\n")
-	fmt.Fprintf(os.Stdout, "%-20s %-6s %-14s %-10s %s\n", "JOB", "RUNS", "RESULT", "DATA", "AVG")
+	fmt.Fprintf(writer, "  runs:      %d (%s)\n", d.Runs, overview)
+	fmt.Fprintf(writer, "  data:      %s in %d artifacts\n", humanBytes(d.Bytes), d.Artifacts)
+	fmt.Fprintf(writer, "  runtime:   %s total, %s avg per run\n", humanDuration(time.Duration(d.TotalNS)), humanDuration(time.Duration(d.AvgNS)))
+	fmt.Fprintf(writer, "\nBY JOB\n")
+	fmt.Fprintf(writer, "%-20s %-6s %-14s %-10s %s\n", "JOB", "RUNS", "RESULT", "DATA", "AVG")
 	for _, j := range d.Jobs {
 		result := fmt.Sprintf("%d ok", j.Succeeded)
 		if j.Failed > 0 {
 			result += fmt.Sprintf(", %d failed", j.Failed)
 		}
-		fmt.Fprintf(os.Stdout, "%-20s %-6d %-14s %-10s %s avg\n", j.Name, j.Runs, result, humanBytes(j.Bytes), humanDuration(time.Duration(j.AvgNS)))
+		fmt.Fprintf(writer, "%-20s %-6d %-14s %-10s %s avg\n", j.Name, j.Runs, result, humanBytes(j.Bytes), humanDuration(time.Duration(j.AvgNS)))
 	}
 	if len(d.Failures) > 0 {
-		fmt.Fprintf(os.Stdout, "\nFAILURES (%d)\n", len(d.Failures))
+		fmt.Fprintf(writer, "\nFAILURES (%d)\n", len(d.Failures))
 		for _, f := range d.Failures {
 			msg := f.Message
 			if len(msg) > 60 {
@@ -1306,7 +1321,7 @@ func cmdJournalDigest(args []string) int {
 					msg = f.Category
 				}
 			}
-			fmt.Fprintf(os.Stdout, "  %s  %-20s %s (%s)\n", f.At, f.Job, msg, f.RunID)
+			fmt.Fprintf(writer, "  %s  %-20s %s (%s)\n", f.At, f.Job, msg, f.RunID)
 		}
 	}
 	return 0
