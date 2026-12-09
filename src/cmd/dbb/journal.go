@@ -435,7 +435,7 @@ func cmdJournalRuns(args []string) int {
 	}
 	if !filter.Since.IsZero() || !filter.Until.IsZero() {
 		if store, err := journal.OpenConfig(cfg); err == nil {
-			noteJournalWindow(store, filter, "history", len(runs))
+			noteJournalWindow(store, filter, "history", "runs", len(runs))
 			store.Close()
 		}
 	}
@@ -554,6 +554,10 @@ func cmdExport(args []string) int {
 		var runs []journal.Run
 		runs, err = journal.QueryHistory(context.Background(), cfg, filter)
 		if err == nil {
+			if noteStore, noteErr := journal.OpenConfig(cfg); noteErr == nil {
+				noteJournalWindow(noteStore, filter, "export", "runs", len(runs))
+				noteStore.Close()
+			}
 			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "runs", runs, nil)
 		}
 	case "artifacts":
@@ -564,6 +568,10 @@ func cmdExport(args []string) int {
 		var artifacts []journal.Artifact
 		artifacts, err = journal.QueryArtifacts(context.Background(), cfg, filter)
 		if err == nil {
+			if noteStore, noteErr := journal.OpenConfig(cfg); noteErr == nil {
+				noteJournalWindow(noteStore, journal.HistoryFilter{Since: filter.Since}, "export", "artifacts", len(artifacts))
+				noteStore.Close()
+			}
 			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "artifacts", nil, artifacts)
 		}
 	case "events":
@@ -586,6 +594,10 @@ func cmdExport(args []string) int {
 			RunID: *runID, Since: eventWindow.Since, Until: eventWindow.Until, Types: eventTypes, Limit: *limit,
 		})
 		if err == nil {
+			if noteStore, noteErr := journal.OpenConfig(cfg); noteErr == nil {
+				noteJournalWindow(noteStore, eventWindow, "export", "events", len(events))
+				noteStore.Close()
+			}
 			err = writeEventHistory(writer, strings.ToLower(*format), events)
 		}
 	}
@@ -1026,7 +1038,7 @@ func digestPeriod(from, to time.Time) string {
 	return from.Format("Jan 2, 2006") + " \u2192 " + to.Format("Jan 2, 2006")
 }
 
-func noteJournalWindow(store *journal.Store, filter journal.HistoryFilter, label string, nRuns int) {
+func noteJournalWindow(store *journal.Store, filter journal.HistoryFilter, label, unit string, n int) {
 	if filter.Since.IsZero() && filter.Until.IsZero() {
 		return
 	}
@@ -1035,8 +1047,8 @@ func noteJournalWindow(store *journal.Store, filter journal.HistoryFilter, label
 		return
 	}
 	span := oldest.Format("2006-01-02") + " to " + newest.Format("2006-01-02")
-	if nRuns == 0 {
-		fmt.Fprintf(os.Stderr, "NOTE: journal %s: no runs in the requested window (journal holds %d runs from %s)\n", label, total, span)
+	if n == 0 {
+		fmt.Fprintf(os.Stderr, "NOTE: journal %s: no %s in the requested window (journal holds %d runs from %s)\n", label, unit, total, span)
 		return
 	}
 	if !filter.Since.IsZero() && journalDayBefore(filter.Since, oldest) {
@@ -1251,7 +1263,7 @@ func cmdJournalDigest(args []string) int {
 		return 1
 	}
 	defer store.Close()
-	noteJournalWindow(store, filter, "digest", len(runs))
+	noteJournalWindow(store, filter, "digest", "runs", len(runs))
 	artifacts := make(map[string][]journal.Artifact, len(runs))
 	for _, run := range runs {
 		arts, err := store.ArtifactsForRun(context.Background(), run.ID)
