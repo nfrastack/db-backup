@@ -5,7 +5,9 @@
 package config
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -645,6 +647,40 @@ func WriteStatsState(stateDir string, st *StatsState) error {
 		return fmt.Errorf("writing usage stats state: %w", err)
 	}
 	return os.Rename(tmp, p)
+}
+
+func ReadInstanceID(stateDir string) string {
+	st, err := ReadStatsState(stateDir)
+	if err != nil || st == nil {
+		return ""
+	}
+	return st.InstanceID
+}
+
+func EnsureInstanceID(stateDir string) (string, error) {
+	if stateDir == "" {
+		return "", errors.New("no state.dir configured - state is ephemeral")
+	}
+	st, err := ReadStatsState(stateDir)
+	if err != nil {
+		return "", err
+	}
+	if st.InstanceID != "" {
+		return st.InstanceID, nil
+	}
+	st.InstanceID = newInstanceID()
+	if err := WriteStatsState(stateDir, st); err != nil {
+		return "", err
+	}
+	return st.InstanceID, nil
+}
+
+func newInstanceID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%x", b[:])
 }
 
 func ReadVersionState(stateDir string) (*VersionState, error) {

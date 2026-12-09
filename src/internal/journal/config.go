@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/nfrastack/db-backup/internal/config"
 )
 
 type Config struct {
@@ -47,7 +49,41 @@ func OpenConfig(cfg Config) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, dialect: dialect}, nil
+	store := &Store{db: db, dialect: dialect, instanceID: resolveInstanceID(cfg)}
+	if !cfg.ReadOnly {
+		backfillInstanceID(context.Background(), store)
+	}
+	return store, nil
+}
+
+func resolveInstanceID(cfg Config) string {
+	if cfg.StateDir == "" {
+		return ""
+	}
+	if cfg.ReadOnly {
+		// Never create state from a read-only open.
+		return config.ReadInstanceID(cfg.StateDir)
+	}
+	id, err := config.EnsureInstanceID(cfg.StateDir)
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
+func backfillInstanceID(ctx context.Context, s *Store) {
+	if s.instanceID == "" {
+		return
+	}
+	_, _ = s.db.ExecContext(ctx, rebind(s.dialect,
+		`UPDATE run_events SET instance_id = (SELECT instance_id FROM runs WHERE runs.id = run_events.run_id) WHERE instance_id = ''`))
+	for _, q := range []string{
+		`UPDATE runs SET instance_id = ? WHERE instance_id = ''`,
+		`UPDATE tool_events SET instance_id = ? WHERE instance_id = ''`,
+		`UPDATE run_events SET instance_id = ? WHERE instance_id = ''`,
+	} {
+		_, _ = s.db.ExecContext(ctx, rebind(s.dialect, q), s.instanceID)
+	}
 }
 
 func OpenDB(cfg Config) (*sql.DB, Dialect, error) {

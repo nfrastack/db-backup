@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -31,7 +32,7 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("execution schema version %d is newer than supported version 1", version)
 	}
 	if version == 1 {
-		return nil
+		return ensureInstanceColumns(ctx, db)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -46,6 +47,22 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit execution schema migration: %w", err)
+	}
+	return nil
+}
+
+func ensureInstanceColumns(ctx context.Context, db *sql.DB) error {
+	for _, statement := range []string{
+		`ALTER TABLE runs ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE run_events ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tool_events ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			if strings.Contains(err.Error(), "duplicate column name") {
+				continue
+			}
+			return fmt.Errorf("add instance_id column: %w", err)
+		}
 	}
 	return nil
 }
@@ -115,6 +132,7 @@ func schemaStatements(postgres bool) []string {
 			execution_mode TEXT NOT NULL DEFAULT '',
 			environment TEXT NOT NULL DEFAULT '',
 			hostname TEXT NOT NULL DEFAULT '',
+			instance_id TEXT NOT NULL DEFAULT '',
 			created_at_ns BIGINT NOT NULL,
 			updated_at_ns BIGINT NOT NULL
 		)`,
@@ -127,6 +145,7 @@ func schemaStatements(postgres bool) []string {
 			type TEXT NOT NULL,
 			actor TEXT NOT NULL DEFAULT '',
 			occurred_at_ns BIGINT NOT NULL,
+			instance_id TEXT NOT NULL DEFAULT '',
 			payload_json TEXT NOT NULL DEFAULT '{}',
 			UNIQUE (run_id, sequence)
 		)`, identity),
@@ -163,6 +182,7 @@ func schemaStatements(postgres bool) []string {
 			execution_mode TEXT NOT NULL DEFAULT '',
 			environment TEXT NOT NULL DEFAULT '',
 			hostname TEXT NOT NULL DEFAULT '',
+			instance_id TEXT NOT NULL DEFAULT '',
 			payload_json TEXT NOT NULL DEFAULT '{}'
 		)`, identity),
 		fmt.Sprintf(`CREATE TABLE run_artifacts (

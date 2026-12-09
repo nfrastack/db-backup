@@ -70,7 +70,7 @@ func (s *Store) queryRow(ctx context.Context, query string, args ...any) *sql.Ro
 func (s *Store) Run(ctx context.Context, runID string) (journal.Run, error) {
 	row := s.queryRow(ctx, `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,
-		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname, instance_id
 		FROM runs WHERE id = ?`, runID)
 	return scanRun(row)
 }
@@ -100,7 +100,7 @@ func (s *Store) ListRuns(ctx context.Context, filter Filter) ([]journal.Run, err
 	}
 	query := `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,
-		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname, instance_id
 		FROM runs`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
@@ -192,7 +192,7 @@ func (s *Store) Events(ctx context.Context, runID string, limits ...int) ([]Even
 	if limit <= 0 {
 		limit = 1000
 	}
-	rows, err := s.query(ctx, `SELECT id, run_id, sequence, type, actor, occurred_at_ns, payload_json
+	rows, err := s.query(ctx, `SELECT id, run_id, sequence, type, actor, occurred_at_ns, instance_id, payload_json
 		FROM run_events WHERE run_id = ? ORDER BY sequence LIMIT ?`, runID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list run events: %w", err)
@@ -202,7 +202,7 @@ func (s *Store) Events(ctx context.Context, runID string, limits ...int) ([]Even
 	for rows.Next() {
 		var event Event
 		var occurredAt int64
-		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.PayloadJSON); err != nil {
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.InstanceID, &event.PayloadJSON); err != nil {
 			return nil, fmt.Errorf("scan run event: %w", err)
 		}
 		event.OccurredAt = time.Unix(0, occurredAt).UTC()
@@ -216,7 +216,7 @@ func (s *Store) EventsFiltered(ctx context.Context, filter EventFilter) ([]Event
 	if limit <= 0 {
 		limit = 1000
 	}
-	query := `SELECT id, run_id, sequence, type, actor, occurred_at_ns, payload_json
+	query := `SELECT id, run_id, sequence, type, actor, occurred_at_ns, instance_id, payload_json
 		FROM run_events WHERE 1 = 1`
 	var args []any
 	if filter.RunID != "" {
@@ -250,7 +250,7 @@ func (s *Store) EventsFiltered(ctx context.Context, filter EventFilter) ([]Event
 	for rows.Next() {
 		var event Event
 		var occurredAt int64
-		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.PayloadJSON); err != nil {
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.InstanceID, &event.PayloadJSON); err != nil {
 			return nil, fmt.Errorf("scan run event: %w", err)
 		}
 		event.OccurredAt = time.Unix(0, occurredAt).UTC()
@@ -377,7 +377,7 @@ func scanRun(row scanner) (journal.Run, error) {
 		&run.ID, &run.JobName, &run.JobRevision, &run.Trigger, &run.Engine, &run.Status, &run.Attempt,
 		&queuedAt, &startedAt, &finishedAt, &run.ErrorCategory, &run.ErrorMessage, &run.MetricsJSON,
 		&run.ToolVersion, &run.ToolCommit, &run.ToolBuildDate, &run.ToolEdition,
-		&run.ExecutionMode, &run.Environment, &run.Hostname,
+		&run.ExecutionMode, &run.Environment, &run.Hostname, &run.InstanceID,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return journal.Run{}, err

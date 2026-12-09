@@ -42,6 +42,7 @@ func (s *Scheduler) beginJournalRun(ctx context.Context, job config.JobConfig, t
 		ExecutionMode: s.invocation.ExecutionMode,
 		Environment:   s.invocation.Environment,
 		Hostname:      s.invocation.Hostname,
+		InstanceID:    s.invocation.InstanceID,
 	})
 	if err != nil {
 		log.Warn("scheduler", "execution journal run create failed", "job", job.Name, "run_id", job.RunID, "error", err.Error())

@@ -116,12 +116,12 @@ func cmdScheduler(args []string) int {
 		environment = "systemd"
 	}
 	hostname, _ := os.Hostname()
-	invocation := journal.Invocation{ExecutionMode: mode, Environment: environment, Hostname: hostname}
+	invocation := journal.Invocation{ExecutionMode: mode, Environment: environment, Hostname: hostname, InstanceID: journalStore.InstanceID()}
 	sch.SetInvocation(invocation)
 	toolEvent := journal.ToolEvent{
 		Type: "startup", ToolVersion: versionPkg.Version, ToolCommit: versionPkg.Commit,
 		ToolBuildDate: versionPkg.BuildDate, ToolEdition: license.Edition(), ExecutionMode: invocation.ExecutionMode,
-		Environment: invocation.Environment, Hostname: invocation.Hostname,
+		Environment: invocation.Environment, Hostname: invocation.Hostname, InstanceID: invocation.InstanceID,
 	}
 	if err := journalStore.RecordStartup(context.Background(), toolEvent); err != nil {
 		log.Warn("scheduler", "execution journal startup event failed", "error", err.Error())

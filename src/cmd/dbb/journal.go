@@ -668,6 +668,7 @@ func writeRunHistoryCSV(writer io.Writer, runs []journal.Run) error {
 		"run_id", "job_name", "job_revision", "trigger", "engine", "status", "attempt",
 		"queued_at", "started_at", "finished_at", "error_category", "error_message",
 		"tool_version", "tool_commit", "tool_edition", "execution_mode", "environment", "hostname",
+		"instance_id",
 	}); err != nil {
 		return err
 	}
@@ -683,7 +684,7 @@ func writeRunHistoryCSV(writer io.Writer, runs []journal.Run) error {
 			run.ID, run.JobName, run.JobRevision, run.Trigger, run.Engine, run.Status,
 			fmt.Sprint(run.Attempt), run.QueuedAt.Format(time.RFC3339Nano), startedAt, finishedAt,
 			run.ErrorCategory, run.ErrorMessage, run.ToolVersion, run.ToolCommit, run.ToolEdition,
-			run.ExecutionMode, run.Environment, run.Hostname,
+			run.ExecutionMode, run.Environment, run.Hostname, run.InstanceID,
 		}); err != nil {
 			return err
 		}
@@ -775,13 +776,13 @@ func writeEventHistory(writer io.Writer, format string, events []journal.Event) 
 		return err
 	case "csv":
 		csvWriter := csv.NewWriter(writer)
-		if err := csvWriter.Write([]string{"sequence", "occurred_at", "type", "actor", "payload_json"}); err != nil {
+		if err := csvWriter.Write([]string{"sequence", "occurred_at", "type", "actor", "instance_id", "payload_json"}); err != nil {
 			return err
 		}
 		for _, event := range events {
 			if err := csvWriter.Write([]string{
 				fmt.Sprint(event.Sequence), event.OccurredAt.Format(time.RFC3339Nano),
-				event.Type, event.Actor, event.PayloadJSON,
+				event.Type, event.Actor, event.InstanceID, event.PayloadJSON,
 			}); err != nil {
 				return err
 			}
@@ -959,6 +960,9 @@ func cmdJournalRun(runID string, args []string) int {
 	}
 	fmt.Fprintf(os.Stdout, "Run:     %s\nJob:     %s\nEngine:  %s\nStatus:  %s\nTrigger: %s\n",
 		run.ID, run.JobName, run.Engine, run.Status, run.Trigger)
+	if run.InstanceID != "" {
+		fmt.Fprintf(os.Stdout, "Instance: %s\n", run.InstanceID)
+	}
 	fmt.Fprintf(os.Stdout, "Queued:  %s\n", run.QueuedAt.Format(time.RFC3339))
 	if !run.StartedAt.IsZero() {
 		fmt.Fprintf(os.Stdout, "Started: %s\n", run.StartedAt.Format(time.RFC3339))
@@ -1014,18 +1018,19 @@ type digestFailure struct {
 }
 
 type runDigest struct {
-	Runs      int             `json:"runs"`
-	Succeeded int             `json:"succeeded"`
-	Failed    int             `json:"failed"`
-	Other     int             `json:"other"`
-	Bytes     uint64          `json:"bytes"`
-	Artifacts int             `json:"artifacts"`
-	TotalNS   int64           `json:"total_duration_ns"`
-	AvgNS     int64           `json:"avg_duration_ns"`
-	From      *time.Time      `json:"from,omitempty"`
-	To        *time.Time      `json:"to,omitempty"`
-	Jobs      []digestJob     `json:"jobs"`
-	Failures  []digestFailure `json:"failures"`
+	InstanceID string          `json:"instance_id,omitempty"`
+	Runs       int             `json:"runs"`
+	Succeeded  int             `json:"succeeded"`
+	Failed     int             `json:"failed"`
+	Other      int             `json:"other"`
+	Bytes      uint64          `json:"bytes"`
+	Artifacts  int             `json:"artifacts"`
+	TotalNS    int64           `json:"total_duration_ns"`
+	AvgNS      int64           `json:"avg_duration_ns"`
+	From       *time.Time      `json:"from,omitempty"`
+	To         *time.Time      `json:"to,omitempty"`
+	Jobs       []digestJob     `json:"jobs"`
+	Failures   []digestFailure `json:"failures"`
 }
 
 func digestPeriod(from, to time.Time) string {
@@ -1274,6 +1279,7 @@ func cmdJournalDigest(args []string) int {
 		artifacts[run.ID] = arts
 	}
 	d := summarizeJournalRuns(runs, artifacts)
+	d.InstanceID = store.InstanceID()
 	if *format == "json" {
 		data, err := json.MarshalIndent(d, "", "  ")
 		if err != nil {
@@ -1286,6 +1292,9 @@ func cmdJournalDigest(args []string) int {
 	if *format != "text" {
 		fmt.Fprintf(os.Stderr, "ERROR: journal digest: unsupported format %q\n", *format)
 		return 1
+	}
+	if d.InstanceID != "" {
+		fmt.Fprintf(writer, "Instance: %s\n\n", d.InstanceID)
 	}
 	if len(runs) == 0 {
 		if !filter.Since.IsZero() || !filter.Until.IsZero() {

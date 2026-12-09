@@ -15,6 +15,7 @@
      - add `journal.capture` (default `warn`)
      - add `journal.retention` (trace detail defaults to longest job `retention.within`)
      - add `journal.history_retention` (Supporter)
+     - stamp id on every journal run and event
      - add redacted support summaries full event export (supporter)
      - add journal.history export
      - flush buffered detail on finish and prune it after retention

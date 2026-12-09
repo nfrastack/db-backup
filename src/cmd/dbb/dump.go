@@ -106,7 +106,7 @@ func runManualDump(ctx context.Context, job config.JobConfig) error {
 		ID: job.RunID, JobName: job.Name, JobRevision: journal.Hash(revisionJob), Trigger: "manual",
 		Engine: job.Type, QueuedAt: time.Now().UTC(), ToolVersion: versionPkg.Version,
 		ToolCommit: versionPkg.Commit, ToolBuildDate: versionPkg.BuildDate, ToolEdition: license.Edition(),
-		ExecutionMode: mode, Environment: environment, Hostname: hostname,
+		ExecutionMode: mode, Environment: environment, Hostname: hostname, InstanceID: store.InstanceID(),
 	}
 	if err := store.CreateRun(ctx, run); err != nil {
 		log.Warn("backup", "execution journal run create failed", "error", err.Error())

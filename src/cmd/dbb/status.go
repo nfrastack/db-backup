@@ -17,8 +17,9 @@ import (
 )
 
 type statusOutput struct {
-	Active []journal.Run `json:"active"`
-	Latest []journal.Run `json:"latest"`
+	Instance string        `json:"instance_id,omitempty"`
+	Active   []journal.Run `json:"active"`
+	Latest   []journal.Run `json:"latest"`
 }
 
 func cmdStatus(args []string) int {
@@ -81,7 +82,7 @@ func cmdStatus(args []string) int {
 		seen[run.JobName] = true
 		latest = append(latest, run)
 	}
-	out := statusOutput{Active: active, Latest: latest}
+	out := statusOutput{Instance: store.InstanceID(), Active: active, Latest: latest}
 	if *format == "json" {
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
@@ -90,6 +91,9 @@ func cmdStatus(args []string) int {
 		}
 		fmt.Println(string(data))
 		return 0
+	}
+	if out.Instance != "" {
+		fmt.Fprintf(os.Stdout, "Instance: %s\n", out.Instance)
 	}
 	if len(out.Active) > 0 {
 		fmt.Fprintln(os.Stdout, "ACTIVE")
