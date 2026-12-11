@@ -16,17 +16,18 @@ If this software is working for you, consider supporting it. Most of the feature
       - log_events, log_progress, log.task_events, and log.task_progress are deprecated and will be removed in 5.4
 
   ### Added
-    - add execution journal, enabled by default with an off switch
-      - add run reports with task timelines, errors, and artifact destinations
-      - add structured run tasks with per-database phase tracking and toggleable task event and progress logging
-      - add container task logging environment options
+    - add container task logging environment options
+    - add structured run tasks with per database phase tracking and toggleable task event and progress logging
+    - add post-quantum encryption age key support
+    - add execution journal
       - add journal.capture (default warn) keeping warn-and-up lines in every run while buffering the full debug context per run
       - add journal.retention (defaults to the longest retention.within) controlling how long sub-floor trace detail is kept
       - add journal.history_retention letting supporters age out whole runs
-      - add redacted support summaries safe to attach to support tickets, and full event export for supporters
       - add journal export to text, json, and csv for runs, artifacts, and events, with windowed export across any time range plus failure and type filters
       - add journal digest with totals, per-job averages, and failure lists over any window or since a period
       - add journal health showing state file size, counts, and retained range at a glance
+      - add redacted support summaries safe to attach to support tickets, and full event export for supporters
+      - add run reports with task timelines, errors, and artifact destinations
       - add stable instance identity stamped on every run and event so history stays attributable when hostnames change or containers restart
 
    ### Changed
