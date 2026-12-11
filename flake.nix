@@ -99,7 +99,7 @@
               "-X main.buildCommit=${buildCommit}"
             ];
 
-            vendorHash = pkgs.lib.fakeHash;
+            vendorHash = "sha256-M3qsLd2gm2NpXBQOXVhSga4hvn4ExFKc4813ltI6W7I=";
           };
         });
 
