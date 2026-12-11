@@ -413,6 +413,7 @@ func cmdJournalRuns(args []string) int {
 	toDate := fs.String("to", "", "Show runs queued at or before a date or time, such as 2026-12-08 or 2026-12-08T15:04 (supporter)")
 	limit := fs.Int("limit", 0, "Maximum runs to return")
 	format := fs.String("format", "text", "Output format (text|json)")
+	columns := fs.String("columns", "", "Comma-separated columns to show in text output (default all)")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "ERROR: journal: unexpected arguments")
@@ -452,7 +453,7 @@ func cmdJournalRuns(args []string) int {
 		fmt.Fprintln(os.Stdout, "No runs in the requested window")
 		return 0
 	}
-	if err := writeRunHistoryText(os.Stdout, runs); err != nil {
+	if err := writeRunHistoryText(os.Stdout, runs, *columns); err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: journal: %v\n", err)
 		return 1
 	}
@@ -481,6 +482,7 @@ func cmdExport(args []string) int {
 	limit := fs.Int("limit", 0, "Maximum rows to return")
 	format := fs.String("format", "text", "Output format (text|json|csv)")
 	output := fs.String("output", "", "Write to a file instead of stdout")
+	columns := fs.String("columns", "", "Comma-separated columns to show in text output (default all)")
 	fs.Parse(filtered)
 	if fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "ERROR: export: unexpected arguments")
@@ -558,7 +560,7 @@ func cmdExport(args []string) int {
 				noteJournalWindow(noteStore, filter, "export", "runs", len(runs))
 				noteStore.Close()
 			}
-			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "runs", runs, nil)
+			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "runs", runs, nil, *columns)
 		}
 	case "artifacts":
 		filter := journal.ArtifactFilter{
@@ -572,7 +574,7 @@ func cmdExport(args []string) int {
 				noteJournalWindow(noteStore, journal.HistoryFilter{Since: filter.Since}, "export", "artifacts", len(artifacts))
 				noteStore.Close()
 			}
-			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "artifacts", nil, artifacts)
+			err = writeArtifactExportFormat(writer, strings.ToLower(*format), "artifacts", nil, artifacts, *columns)
 		}
 	case "events":
 		eventWindow, filterErr := resolveHistoryFilter("", "", *since, *fromDate, *toDate, *limit)
@@ -598,7 +600,7 @@ func cmdExport(args []string) int {
 				noteJournalWindow(noteStore, eventWindow, "export", "events", len(events))
 				noteStore.Close()
 			}
-			err = writeEventHistory(writer, strings.ToLower(*format), events)
+			err = writeEventHistory(writer, strings.ToLower(*format), events, *columns)
 		}
 	}
 	if err != nil {
@@ -608,11 +610,11 @@ func cmdExport(args []string) int {
 	return 0
 }
 
-func writeArtifactExportFormat(writer io.Writer, format, what string, runs []journal.Run, artifacts []journal.Artifact) error {
+func writeArtifactExportFormat(writer io.Writer, format, what string, runs []journal.Run, artifacts []journal.Artifact, colspec string) error {
 	if what == "runs" {
 		switch format {
 		case "text", "human":
-			return writeRunHistoryText(writer, runs)
+			return writeRunHistoryText(writer, runs, colspec)
 		case "json":
 			return writeRunHistoryJSON(writer, runs)
 		case "csv":
@@ -621,7 +623,7 @@ func writeArtifactExportFormat(writer io.Writer, format, what string, runs []jou
 	}
 	switch format {
 	case "text", "human":
-		return writeArtifactHistoryText(writer, artifacts)
+		return writeArtifactHistoryText(writer, artifacts, colspec)
 	case "json":
 		return writeArtifactHistoryJSON(writer, artifacts)
 	case "csv":
@@ -640,13 +642,118 @@ func displayTime(t time.Time) time.Time {
 	return t.In(time.Local)
 }
 
-func writeRunHistoryText(writer io.Writer, runs []journal.Run) error {
+type textColumn struct {
+	key    string
+	header string
+	width  int
+}
+
+func runListColumns() []textColumn {
+	return []textColumn{
+		{"id", "RUN ID", 12},
+		{"job", "JOB", 20},
+		{"engine", "ENGINE", 10},
+		{"status", "STATUS", 10},
+		{"queued", "QUEUED", 25},
+		{"finished", "FINISHED", 25},
+		{"error", "ERROR", 0},
+	}
+}
+
+func runTraceColumns() []textColumn {
+	return []textColumn{
+		{"seq", "SEQ", 4},
+		{"time", "TIME", 35},
+		{"event", "EVENT", 18},
+		{"actor", "ACTOR", 10},
+		{"payload", "PAYLOAD", 0},
+	}
+}
+
+func runArtifactColumns() []textColumn {
+	return []textColumn{
+		{"run", "RUN ID", 12},
+		{"job", "JOB", 20},
+		{"database", "DATABASE", 20},
+		{"status", "STATUS", 12},
+		{"storage", "STORAGE", 10},
+		{"raw", "RAW BYTES", 12},
+		{"stored", "STORED", 12},
+		{"artifact", "ARTIFACT", 0},
+	}
+}
+
+func parseColumnsFlag(value string, valid []textColumn) ([]textColumn, error) {
+	if strings.TrimSpace(value) == "" {
+		return valid, nil
+	}
+	var want []string
+	for _, part := range strings.Split(value, ",") {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name == "" {
+			continue
+		}
+		if name == "all" {
+			return valid, nil
+		}
+		want = append(want, name)
+	}
+	if len(want) == 0 {
+		return valid, nil
+	}
+	byKey := make(map[string]textColumn, len(valid))
+	for _, c := range valid {
+		byKey[c.key] = c
+	}
+	var names []string
+	for _, c := range valid {
+		names = append(names, c.key)
+	}
+	var cols []textColumn
+	seen := make(map[string]bool, len(want))
+	for _, name := range want {
+		c, ok := byKey[name]
+		if !ok {
+			return nil, fmt.Errorf("invalid --columns value %q (valid: %s)", name, strings.Join(names, ", "))
+		}
+		if !seen[name] {
+			seen[name] = true
+			cols = append(cols, c)
+		}
+	}
+	return cols, nil
+}
+
+func textTableFormat(cols []textColumn) string {
+	fmts := make([]string, len(cols))
+	for i, c := range cols {
+		if i == len(cols)-1 {
+			fmts[i] = "%s"
+		} else {
+			fmts[i] = fmt.Sprintf("%%-%ds", c.width)
+		}
+	}
+	return strings.Join(fmts, " ") + "\n"
+}
+
+func textTableHeaders(cols []textColumn) []any {
+	headers := make([]any, len(cols))
+	for i, c := range cols {
+		headers[i] = c.header
+	}
+	return headers
+}
+
+func writeRunHistoryText(writer io.Writer, runs []journal.Run, colspec string) error {
 	if len(runs) == 0 {
 		_, err := fmt.Fprintln(writer, "No job runs found")
 		return err
 	}
-	if _, err := fmt.Fprintf(writer, "%-12s %-20s %-10s %-10s %-25s %-25s %s\n",
-		"RUN ID", "JOB", "ENGINE", "STATUS", "QUEUED", "FINISHED", "ERROR"); err != nil {
+	cols, err := parseColumnsFlag(colspec, runListColumns())
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(writer, textTableFormat(cols), textTableHeaders(cols)...); err != nil {
 		return err
 	}
 	for _, run := range runs {
@@ -654,9 +761,20 @@ func writeRunHistoryText(writer io.Writer, runs []journal.Run) error {
 		if !run.FinishedAt.IsZero() {
 			finished = displayTime(run.FinishedAt).Format(time.RFC3339)
 		}
-		if _, err := fmt.Fprintf(writer, "%-12s %-20s %-10s %-10s %-25s %-25s %s\n",
-			run.ID, run.JobName, run.Engine, run.Status,
-			displayTime(run.QueuedAt).Format(time.RFC3339), finished, run.ErrorCategory); err != nil {
+		values := map[string]string{
+			"id":       run.ID,
+			"job":      run.JobName,
+			"engine":   run.Engine,
+			"status":   run.Status,
+			"queued":   displayTime(run.QueuedAt).Format(time.RFC3339),
+			"finished": finished,
+			"error":    run.ErrorCategory,
+		}
+		row := make([]any, len(cols))
+		for i, c := range cols {
+			row[i] = values[c.key]
+		}
+		if _, err := fmt.Fprintf(writer, textTableFormat(cols), row...); err != nil {
 			return err
 		}
 	}
@@ -703,19 +821,36 @@ func writeRunHistoryCSV(writer io.Writer, runs []journal.Run) error {
 	return csvWriter.Error()
 }
 
-func writeArtifactHistoryText(writer io.Writer, artifacts []journal.Artifact) error {
+func writeArtifactHistoryText(writer io.Writer, artifacts []journal.Artifact, colspec string) error {
 	if len(artifacts) == 0 {
 		_, err := fmt.Fprintln(writer, "No artifacts found")
 		return err
 	}
-	if _, err := fmt.Fprintf(writer, "%-12s %-20s %-20s %-12s %-10s %12s %12s %s\n",
-		"RUN ID", "JOB", "DATABASE", "STATUS", "STORAGE", "RAW BYTES", "STORED", "ARTIFACT"); err != nil {
+	cols, err := parseColumnsFlag(colspec, runArtifactColumns())
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(writer, textTableFormat(cols), textTableHeaders(cols)...); err != nil {
 		return err
 	}
 	for _, artifact := range artifacts {
-		if _, err := fmt.Fprintf(writer, "%-12s %-20s %-20s %-12s %-10s %12d %12d %s\n",
-			artifact.RunID, artifact.JobName, artifact.DatabaseName, artifact.Status,
-			artifact.StorageKey, artifact.RawSize, artifact.StoredSize, artifact.ArtifactPath); err != nil {
+		rawBytes := fmt.Sprint(artifact.RawSize)
+		storedBytes := fmt.Sprint(artifact.StoredSize)
+		values := map[string]string{
+			"run":      artifact.RunID,
+			"job":      artifact.JobName,
+			"database": artifact.DatabaseName,
+			"status":   artifact.Status,
+			"storage":  artifact.StorageKey,
+			"raw":      rawBytes,
+			"stored":   storedBytes,
+			"artifact": artifact.ArtifactPath,
+		}
+		row := make([]any, len(cols))
+		for i, c := range cols {
+			row[i] = values[c.key]
+		}
+		if _, err := fmt.Fprintf(writer, textTableFormat(cols), row...); err != nil {
 			return err
 		}
 	}
@@ -760,23 +895,41 @@ func writeArtifactHistoryCSV(writer io.Writer, artifacts []journal.Artifact) err
 	return csvWriter.Error()
 }
 
-func writeEventHistory(writer io.Writer, format string, events []journal.Event) error {
+func writeTraceTable(writer io.Writer, events []journal.Event, colspec string) error {
+	cols, err := parseColumnsFlag(colspec, runTraceColumns())
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(writer, textTableFormat(cols), textTableHeaders(cols)...); err != nil {
+		return err
+	}
+	for _, event := range events {
+		values := map[string]string{
+			"seq":     fmt.Sprint(event.Sequence),
+			"time":    displayTime(event.OccurredAt).Format(time.RFC3339Nano),
+			"event":   event.Type,
+			"actor":   event.Actor,
+			"payload": event.PayloadJSON,
+		}
+		row := make([]any, len(cols))
+		for i, c := range cols {
+			row[i] = values[c.key]
+		}
+		if _, err := fmt.Fprintf(writer, textTableFormat(cols), row...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeEventHistory(writer io.Writer, format string, events []journal.Event, colspec string) error {
 	switch format {
 	case "text", "human":
 		if len(events) == 0 {
 			_, err := fmt.Fprintln(writer, "No events found")
 			return err
 		}
-		if _, err := fmt.Fprintf(writer, "%-4s %-35s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD"); err != nil {
-			return err
-		}
-		for _, event := range events {
-			if _, err := fmt.Fprintf(writer, "%-4d %-20s %-18s %-10s %s\n",
-				event.Sequence, displayTime(event.OccurredAt).Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON); err != nil {
-				return err
-			}
-		}
-		return nil
+		return writeTraceTable(writer, events, colspec)
 	case "json":
 		data, err := json.MarshalIndent(events, "", "  ")
 		if err != nil {
@@ -903,6 +1056,7 @@ func cmdJournalRun(runID string, args []string) int {
 	format := fs.String("format", "text", "Output format (text|json)")
 	trace := fs.Bool("trace", false, "Include the structured event trace")
 	traceLimit := fs.Int("trace-limit", 1000, "Maximum trace events")
+	columns := fs.String("columns", "", "Comma-separated columns to show in text output (default all)")
 	fs.Parse(args)
 	cfg := globalJournalConfig
 	cfg.StateDir = *stateDir
@@ -1016,10 +1170,9 @@ func cmdJournalRun(runID string, args []string) int {
 	}
 	if *trace {
 		fmt.Fprintln(os.Stdout, "\nTRACE")
-		fmt.Fprintf(os.Stdout, "%-4s %-35s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD")
-		for _, event := range events {
-			fmt.Fprintf(os.Stdout, "%-4d %-20s %-18s %-10s %s\n",
-				event.Sequence, displayTime(event.OccurredAt).Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON)
+		if err := writeTraceTable(os.Stdout, events, *columns); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: journal: %v\n", err)
+			return 1
 		}
 	}
 	return 0
