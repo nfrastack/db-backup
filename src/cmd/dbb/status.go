@@ -159,10 +159,10 @@ func cmdStatusVersions(args []string) int {
 		fmt.Fprintln(os.Stdout, "No version events recorded")
 		return 0
 	}
-	fmt.Fprintf(os.Stdout, "%-20s %-18s %-16s %-16s %-10s %-12s %s\n",
+	fmt.Fprintf(os.Stdout, "%-25s %-18s %-16s %-16s %-10s %-12s %s\n",
 		"TIME", "EVENT", "VERSION", "PREVIOUS", "MODE", "ENVIRONMENT", "HOST")
 	for _, event := range events {
-		fmt.Fprintf(os.Stdout, "%-20s %-18s %-16s %-16s %-10s %-12s %s\n",
+		fmt.Fprintf(os.Stdout, "%-25s %-18s %-16s %-16s %-10s %-12s %s\n",
 			displayTime(event.OccurredAt).Format(time.RFC3339), event.Type, event.ToolVersion,
 			event.PreviousVersion, event.ExecutionMode, event.Environment, event.Hostname)
 	}

@@ -645,7 +645,7 @@ func writeRunHistoryText(writer io.Writer, runs []journal.Run) error {
 		_, err := fmt.Fprintln(writer, "No job runs found")
 		return err
 	}
-	if _, err := fmt.Fprintf(writer, "%-12s %-20s %-10s %-10s %-20s %-20s %s\n",
+	if _, err := fmt.Fprintf(writer, "%-12s %-20s %-10s %-10s %-25s %-25s %s\n",
 		"RUN ID", "JOB", "ENGINE", "STATUS", "QUEUED", "FINISHED", "ERROR"); err != nil {
 		return err
 	}
@@ -654,7 +654,7 @@ func writeRunHistoryText(writer io.Writer, runs []journal.Run) error {
 		if !run.FinishedAt.IsZero() {
 			finished = displayTime(run.FinishedAt).Format(time.RFC3339)
 		}
-		if _, err := fmt.Fprintf(writer, "%-12s %-20s %-10s %-10s %-20s %-20s %s\n",
+		if _, err := fmt.Fprintf(writer, "%-12s %-20s %-10s %-10s %-25s %-25s %s\n",
 			run.ID, run.JobName, run.Engine, run.Status,
 			displayTime(run.QueuedAt).Format(time.RFC3339), finished, run.ErrorCategory); err != nil {
 			return err
@@ -767,7 +767,7 @@ func writeEventHistory(writer io.Writer, format string, events []journal.Event) 
 			_, err := fmt.Fprintln(writer, "No events found")
 			return err
 		}
-		if _, err := fmt.Fprintf(writer, "%-4s %-20s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD"); err != nil {
+		if _, err := fmt.Fprintf(writer, "%-4s %-35s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD"); err != nil {
 			return err
 		}
 		for _, event := range events {
@@ -1016,7 +1016,7 @@ func cmdJournalRun(runID string, args []string) int {
 	}
 	if *trace {
 		fmt.Fprintln(os.Stdout, "\nTRACE")
-		fmt.Fprintf(os.Stdout, "%-4s %-20s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD")
+		fmt.Fprintf(os.Stdout, "%-4s %-35s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD")
 		for _, event := range events {
 			fmt.Fprintf(os.Stdout, "%-4d %-20s %-18s %-10s %s\n",
 				event.Sequence, displayTime(event.OccurredAt).Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON)
@@ -1374,7 +1374,7 @@ func cmdJournalDigest(args []string) int {
 					msg = f.Category
 				}
 			}
-			fmt.Fprintf(writer, "  %s  %-20s %s (%s)\n", f.At, f.Job, msg, f.RunID)
+			fmt.Fprintf(writer, "  %-12s %-20s %s (%s)\n", f.At, f.Job, msg, f.RunID)
 		}
 	}
 	return 0
