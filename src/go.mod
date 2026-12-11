@@ -3,7 +3,7 @@ module github.com/nfrastack/db-backup
 go 1.27.5
 
 require (
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/denisenkom/go-mssqldb v0.12.3
 	github.com/dsnet/compress v0.0.1

@@ -80,15 +80,31 @@ func (e *ageEncrypt) Encrypt(w io.Writer) (io.WriteCloser, error) {
 	}
 
 	var recipients []age.Recipient
+	hybrid := false
+	classic := false
 	for _, r := range e.recipients {
+		r = strings.TrimSpace(r)
+		if strings.HasPrefix(r, "age1pq1") {
+			r2, err := age.ParseHybridRecipient(r)
+			if err != nil {
+				return nil, fmt.Errorf("age: parse recipient: %w", err)
+			}
+			recipients = append(recipients, r2)
+			hybrid = true
+			continue
+		}
 		r2, err := age.ParseX25519Recipient(r)
 		if err != nil {
 			return nil, fmt.Errorf("age: parse recipient %q: %w", r, err)
 		}
 		recipients = append(recipients, r2)
+		classic = true
 	}
 	if len(recipients) == 0 {
 		return nil, fmt.Errorf("age: no valid recipients")
+	}
+	if hybrid && classic {
+		return nil, fmt.Errorf("age: cannot mix post-quantum and classic recipients (encrypt separately)")
 	}
 	return age.Encrypt(w, recipients...)
 }
@@ -109,6 +125,14 @@ func (e *ageEncrypt) WithIdentities(ids ...string) *ageEncrypt {
 func identitiesFrom(vals []string) ([]age.Identity, error) {
 	var ids []age.Identity
 	for _, val := range vals {
+		if strings.HasPrefix(val, "AGE-SECRET-KEY-PQ-1") {
+			id, err := age.ParseHybridIdentity(strings.TrimSpace(val))
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+			continue
+		}
 		if strings.HasPrefix(val, "AGE-SECRET-KEY-") {
 			id, err := age.ParseX25519Identity(strings.TrimSpace(val))
 			if err != nil {
