@@ -11,7 +11,7 @@ What allows this is the addition of structured task logs that correlate with ses
 If this software is working for you, consider supporting it. Most of the feature set is free, any sort of support helps. I do not have a consistent day job and searching for new opportunities. If you have any lets talk! at hello@nfrastack.com
 
   ## Breaking Changes and deprecations
-    - Backups now fail when sidecar storage fails instead of succeeding without metadata. The journal stil tracks this information.
+    - Backups now fail when sidecar storage fails instead of succeeding without metadata. The journal still tracks this information.
     - Task logging options reside under log.events and log.progress globally, in defaults and per job
       - log_events, log_progress, log.task_events, and log.task_progress are deprecated and will be removed in 5.4
 

@@ -99,7 +99,7 @@ func cmdStatus(args []string) int {
 		fmt.Fprintln(os.Stdout, "ACTIVE")
 		fmt.Fprintf(os.Stdout, "%-12s %-20s %-10s %-10s %s\n", "RUN ID", "JOB", "ENGINE", "STATUS", "QUEUED")
 		for _, run := range out.Active {
-			fmt.Fprintf(os.Stdout, "%-12s %-20s %-10s %-10s %s\n", run.ID, run.JobName, run.Engine, run.Status, run.QueuedAt.Format(time.RFC3339))
+			fmt.Fprintf(os.Stdout, "%-12s %-20s %-10s %-10s %s\n", run.ID, run.JobName, run.Engine, run.Status, displayTime(run.QueuedAt).Format(time.RFC3339))
 		}
 		fmt.Fprintln(os.Stdout)
 	}
@@ -109,7 +109,7 @@ func cmdStatus(args []string) int {
 		for _, run := range out.Latest {
 			finished := "-"
 			if !run.FinishedAt.IsZero() {
-				finished = run.FinishedAt.Format(time.RFC3339)
+				finished = displayTime(run.FinishedAt).Format(time.RFC3339)
 			}
 			fmt.Fprintf(os.Stdout, "%-20s %-10s %-10s %-12s %s\n", run.JobName, run.Engine, run.Status, run.ID, finished)
 		}
@@ -163,7 +163,7 @@ func cmdStatusVersions(args []string) int {
 		"TIME", "EVENT", "VERSION", "PREVIOUS", "MODE", "ENVIRONMENT", "HOST")
 	for _, event := range events {
 		fmt.Fprintf(os.Stdout, "%-20s %-18s %-16s %-16s %-10s %-12s %s\n",
-			event.OccurredAt.Format(time.RFC3339), event.Type, event.ToolVersion,
+			displayTime(event.OccurredAt).Format(time.RFC3339), event.Type, event.ToolVersion,
 			event.PreviousVersion, event.ExecutionMode, event.Environment, event.Hostname)
 	}
 	return 0

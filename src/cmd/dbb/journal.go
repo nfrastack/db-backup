@@ -630,6 +630,16 @@ func writeArtifactExportFormat(writer io.Writer, format, what string, runs []jou
 	return fmt.Errorf("unsupported format %q", format)
 }
 
+func displayTime(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	if loc := log.Location(); loc != nil {
+		return t.In(loc)
+	}
+	return t.In(time.Local)
+}
+
 func writeRunHistoryText(writer io.Writer, runs []journal.Run) error {
 	if len(runs) == 0 {
 		_, err := fmt.Fprintln(writer, "No job runs found")
@@ -642,11 +652,11 @@ func writeRunHistoryText(writer io.Writer, runs []journal.Run) error {
 	for _, run := range runs {
 		finished := "-"
 		if !run.FinishedAt.IsZero() {
-			finished = run.FinishedAt.Format(time.RFC3339)
+			finished = displayTime(run.FinishedAt).Format(time.RFC3339)
 		}
 		if _, err := fmt.Fprintf(writer, "%-12s %-20s %-10s %-10s %-20s %-20s %s\n",
 			run.ID, run.JobName, run.Engine, run.Status,
-			run.QueuedAt.Format(time.RFC3339), finished, run.ErrorCategory); err != nil {
+			displayTime(run.QueuedAt).Format(time.RFC3339), finished, run.ErrorCategory); err != nil {
 			return err
 		}
 	}
@@ -675,14 +685,14 @@ func writeRunHistoryCSV(writer io.Writer, runs []journal.Run) error {
 	for _, run := range runs {
 		startedAt, finishedAt := "", ""
 		if !run.StartedAt.IsZero() {
-			startedAt = run.StartedAt.Format(time.RFC3339Nano)
+			startedAt = displayTime(run.StartedAt).Format(time.RFC3339Nano)
 		}
 		if !run.FinishedAt.IsZero() {
-			finishedAt = run.FinishedAt.Format(time.RFC3339Nano)
+			finishedAt = displayTime(run.FinishedAt).Format(time.RFC3339Nano)
 		}
 		if err := csvWriter.Write([]string{
 			run.ID, run.JobName, run.JobRevision, run.Trigger, run.Engine, run.Status,
-			fmt.Sprint(run.Attempt), run.QueuedAt.Format(time.RFC3339Nano), startedAt, finishedAt,
+			fmt.Sprint(run.Attempt), displayTime(run.QueuedAt).Format(time.RFC3339Nano), startedAt, finishedAt,
 			run.ErrorCategory, run.ErrorMessage, run.ToolVersion, run.ToolCommit, run.ToolEdition,
 			run.ExecutionMode, run.Environment, run.Hostname, run.InstanceID,
 		}); err != nil {
@@ -741,7 +751,7 @@ func writeArtifactHistoryCSV(writer io.Writer, artifacts []journal.Artifact) err
 			artifact.Compression, artifact.EncryptionType, artifact.ChecksumAlgorithm,
 			artifact.CompressedChecksum, artifact.UncompressedChecksum, artifact.ServerEngine,
 			artifact.ServerVersion, artifact.ServerArch, fmt.Sprint(artifact.DurationMS),
-			artifact.ToolVersion, artifact.ToolEdition, artifact.CreatedAt.Format(time.RFC3339Nano),
+			artifact.ToolVersion, artifact.ToolEdition, displayTime(artifact.CreatedAt).Format(time.RFC3339Nano),
 		}); err != nil {
 			return err
 		}
@@ -762,7 +772,7 @@ func writeEventHistory(writer io.Writer, format string, events []journal.Event) 
 		}
 		for _, event := range events {
 			if _, err := fmt.Fprintf(writer, "%-4d %-20s %-18s %-10s %s\n",
-				event.Sequence, event.OccurredAt.Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON); err != nil {
+				event.Sequence, displayTime(event.OccurredAt).Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON); err != nil {
 				return err
 			}
 		}
@@ -781,7 +791,7 @@ func writeEventHistory(writer io.Writer, format string, events []journal.Event) 
 		}
 		for _, event := range events {
 			if err := csvWriter.Write([]string{
-				fmt.Sprint(event.Sequence), event.OccurredAt.Format(time.RFC3339Nano),
+				fmt.Sprint(event.Sequence), displayTime(event.OccurredAt).Format(time.RFC3339Nano),
 				event.Type, event.Actor, event.InstanceID, event.PayloadJSON,
 			}); err != nil {
 				return err
@@ -981,12 +991,12 @@ func cmdJournalRun(runID string, args []string) int {
 	if run.InstanceID != "" {
 		fmt.Fprintf(os.Stdout, "Instance: %s\n", run.InstanceID)
 	}
-	fmt.Fprintf(os.Stdout, "Queued:  %s\n", run.QueuedAt.Format(time.RFC3339))
+	fmt.Fprintf(os.Stdout, "Queued:  %s\n", displayTime(run.QueuedAt).Format(time.RFC3339))
 	if !run.StartedAt.IsZero() {
-		fmt.Fprintf(os.Stdout, "Started: %s\n", run.StartedAt.Format(time.RFC3339))
+		fmt.Fprintf(os.Stdout, "Started: %s\n", displayTime(run.StartedAt).Format(time.RFC3339))
 	}
 	if !run.FinishedAt.IsZero() {
-		fmt.Fprintf(os.Stdout, "Finished: %s\n", run.FinishedAt.Format(time.RFC3339))
+		fmt.Fprintf(os.Stdout, "Finished: %s\n", displayTime(run.FinishedAt).Format(time.RFC3339))
 		if !run.StartedAt.IsZero() {
 			fmt.Fprintf(os.Stdout, "Duration: %s\n", run.FinishedAt.Sub(run.StartedAt).Round(time.Millisecond))
 		}
@@ -1009,7 +1019,7 @@ func cmdJournalRun(runID string, args []string) int {
 		fmt.Fprintf(os.Stdout, "%-4s %-20s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD")
 		for _, event := range events {
 			fmt.Fprintf(os.Stdout, "%-4d %-20s %-18s %-10s %s\n",
-				event.Sequence, event.OccurredAt.Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON)
+				event.Sequence, displayTime(event.OccurredAt).Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON)
 		}
 	}
 	return 0
@@ -1052,6 +1062,7 @@ type runDigest struct {
 }
 
 func digestPeriod(from, to time.Time) string {
+	from, to = displayTime(from), displayTime(to)
 	if from.IsZero() || to.IsZero() {
 		return ""
 	}
@@ -1069,13 +1080,13 @@ func noteJournalWindow(store *journal.Store, filter journal.HistoryFilter, label
 	if err != nil || total == 0 {
 		return
 	}
-	span := oldest.Format("2006-01-02") + " to " + newest.Format("2006-01-02")
+	span := displayTime(oldest).Format("2006-01-02") + " to " + displayTime(newest).Format("2006-01-02")
 	if n == 0 {
 		fmt.Fprintf(os.Stderr, "NOTE: journal %s: no %s in the requested window (journal holds %d runs from %s)\n", label, unit, total, span)
 		return
 	}
 	if !filter.Since.IsZero() && journalDayBefore(filter.Since, oldest) {
-		fmt.Fprintf(os.Stderr, "NOTE: journal %s: requested range starts before oldest retained run (%s); showing available history\n", label, oldest.Format("2006-01-02"))
+		fmt.Fprintf(os.Stderr, "NOTE: journal %s: requested range starts before oldest retained run (%s); showing available history\n", label, displayTime(oldest).Format("2006-01-02"))
 	}
 }
 
@@ -1174,7 +1185,7 @@ func summarizeJournalRuns(runs []journal.Run, artifacts map[string][]journal.Art
 			out.Failed++
 			out.Failures = append(out.Failures, digestFailure{
 				RunID: shortRunID(run.ID), Job: run.JobName,
-				At: run.FinishedAt.Format("Jan 2 15:04"), Category: run.ErrorCategory, Message: run.ErrorMessage,
+				At: displayTime(run.FinishedAt).Format("Jan 2 15:04"), Category: run.ErrorCategory, Message: run.ErrorMessage,
 			})
 		default:
 			out.Other++
@@ -1465,7 +1476,7 @@ func cmdJournalHealth(args []string) int {
 		fmt.Fprintf(writer, "  size:      %s on disk\n", humanBytes(uint64(h.SizeBytes)))
 		if h.Runs > 0 {
 			fmt.Fprintf(writer, "  runs:      %d (oldest %s, newest %s)\n",
-				h.Runs, h.OldestRun.Format("2006-01-02"), h.NewestRun.Format("2006-01-02"))
+				h.Runs, displayTime(*h.OldestRun).Format("2006-01-02"), displayTime(*h.NewestRun).Format("2006-01-02"))
 		} else {
 			fmt.Fprintln(writer, "  runs:      0 (no runs retained)")
 		}
