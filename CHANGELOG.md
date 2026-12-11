@@ -29,6 +29,8 @@ If this software is working for you, consider supporting it. Most of the feature
       - add journal health showing state file size, counts, and retained range at a glance
       - add stable instance identity stamped on every run and event so history stays attributable when hostnames change or containers restart
 
+   ### Changed
+      - Require Go 1.27.5 to compile
 
 ## 5.1.2 2026-12-07 <code at nfrastack dot com>
 

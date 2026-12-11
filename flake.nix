@@ -7,7 +7,7 @@
     let
       version = "5.2.0b";
 
-      goVersion = "1.27.4";
+      goVersion = "1.27.5";
       goMajorMinor = nixpkgs.lib.versions.majorMinor goVersion;
       goAttr = "go_${nixpkgs.lib.replaceStrings ["."] ["_"] goMajorMinor}";
       goBuilder = "buildGo${nixpkgs.lib.replaceStrings ["."] [""] goMajorMinor}Module";
