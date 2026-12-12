@@ -48,8 +48,10 @@ type s3Storage struct {
 	keyID    string
 	keySec   string
 	keyTok   string
+	keyExp   time.Time
 	role     string
 	client   *http.Client
+	mu       sync.Mutex
 }
 
 type s3ListResult struct {
@@ -449,7 +451,9 @@ func (s *s3Storage) createMultipartUpload(ctx context.Context, key string) (stri
 }
 
 func (s *s3Storage) creds() (string, string, string, error) {
-	if s.keyID != "" {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keyID != "" && (s.keyTok == "" || nowFunc().Before(s.keyExp.Add(-5*time.Minute))) {
 		return s.keyID, s.keySec, s.keyTok, nil
 	}
 	if s.role == "" {
@@ -458,6 +462,10 @@ func (s *s3Storage) creds() (string, string, string, error) {
 	role := s.role
 	s.role = ""
 	if _, err := s.imdsRole(); err != nil {
+		if s.keyID != "" && nowFunc().Before(s.keyExp) {
+			s.role = role
+			return s.keyID, s.keySec, s.keyTok, nil
+		}
 		return "", "", "", err
 	}
 	s.role = role
@@ -566,6 +574,7 @@ func (s *s3Storage) imdsRole() (string, error) {
 		AccessKeyID     string `json:"AccessKeyId"`
 		SecretAccessKey string `json:"SecretAccessKey"`
 		Token           string `json:"Token"`
+		Expiration      string `json:"Expiration"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&creds); err != nil {
 		return "", err
@@ -576,6 +585,11 @@ func (s *s3Storage) imdsRole() (string, error) {
 	s.keyID = creds.AccessKeyID
 	s.keySec = creds.SecretAccessKey
 	s.keyTok = creds.Token
+	if exp, err := time.Parse(time.RFC3339, creds.Expiration); err == nil {
+		s.keyExp = exp
+	} else {
+		s.keyExp = nowFunc().Add(15 * time.Minute)
+	}
 	return role, nil
 }
 func init() {
