@@ -19,6 +19,8 @@ If this software is working for you, consider supporting it. Most of the feature
     - add container task logging environment options
     - add structured run tasks with per database phase tracking and toggleable task event and progress logging
     - add post-quantum encryption age key support
+    - fix S3 instance role uploads sending the IMDS session token
+    - refresh S3 instance role credentials before they expire
     - add execution journal
       - add journal.capture (default warn) keeping warn-and-up lines in every run while buffering the full debug context per run
       - add journal.retention (defaults to the longest retention.within) controlling how long sub-floor trace detail is kept
@@ -31,7 +33,9 @@ If this software is working for you, consider supporting it. Most of the feature
       - add stable instance identity stamped on every run and event so history stays attributable when hostnames change or containers restart
 
    ### Changed
-      - Require Go 1.27.5 to compile
+    - fix S3 instance role uploads not sending session token
+    - refresh s3 role credentials before expiry
+    - require go 1.27.5 to compile
 
 ## 5.1.2 2026-12-07 <code at nfrastack dot com>
 
