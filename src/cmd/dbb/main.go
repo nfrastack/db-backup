@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/nfrastack/db-backup/internal/stats"
 
@@ -27,34 +28,35 @@ var Version = "dev"
 var buildDate = "unknown"
 
 var (
-	globalConfigPaths   []string
-	globalConfigPath    string
-	globalContainer     bool
-	globalSystemd       bool
-	globalLogLevel      string
-	globalLogFormat     string
-	globalLogType       string
-	globalLogPath       string
-	globalLogUser       string
-	globalLogGroup      string
-	globalLogFileMode   string
-	globalLogDirMode    string
-	globalLogColour     *bool
-	globalLogPrefix     *bool
-	globalLogPrefixFmt  string
-	globalLogSessionID  *bool
-	globalLogRunID      *bool
-	globalLogTimings    *bool
-	globalLogSizeFormat string
-	globalLogTimezone   string
-	globalLogUTC        *bool
-	globalLogLevelStyle string
-	globalLogTimeQuoted *bool
-	globalProgress      *bool
-	globalDryRun        *bool
-	globalJournalDir    string
-	globalJournalConfig journal.Config
-	globalExecutionMode string
+	globalConfigPaths    []string
+	globalConfigPath     string
+	globalContainer      bool
+	globalSystemd        bool
+	globalLogLevel       string
+	globalLogFormat      string
+	globalLogType        string
+	globalLogPath        string
+	globalLogUser        string
+	globalLogGroup       string
+	globalLogFileMode    string
+	globalLogDirMode     string
+	globalLogColour      *bool
+	globalLogPrefix      *bool
+	globalLogPrefixFmt   string
+	globalLogSessionID   *bool
+	globalLogRunID       *bool
+	globalLogTimings     *bool
+	globalLogSizeFormat  string
+	globalLogTimezone    string
+	globalLogUTC         *bool
+	globalLogLevelStyle  string
+	globalLogTimeQuoted  *bool
+	globalProgress       *bool
+	globalDryRun         *bool
+	globalJournalDir     string
+	globalJournalConfig  journal.Config
+	globalJournalCapture string
+	globalExecutionMode  string
 )
 
 type manualDetail struct {
@@ -76,9 +78,8 @@ var commands = map[string]command{
 	"dump":          {run: cmdDump, desc: "Run a backup and pipe/save it"},
 	"restore":       {run: cmdRestore, desc: "Restore a backup (interactive or CLI)", supported: true, feature: "restore"},
 	"scheduler":     {run: cmdScheduler, desc: "Run the scheduling daemon"},
-	"status":        {run: cmdStatus, desc: "Show current and recent job status"},
-	"history":       {run: cmdHistory, desc: "Show job execution history"},
-	"journal":       {run: cmdJournal, desc: "Query and export journal data"},
+	"status":        {run: cmdStatus, desc: "Show live job status"},
+	"journal":       {run: cmdJournal, desc: "Query run history and export journal data"},
 	"notifications": {run: cmdNotifications, desc: "Test and inspect notification delivery"},
 	"list":          {run: cmdList, desc: "List available backups"},
 	"verify":        {run: cmdVerify, desc: "Verify backup integrity"},
@@ -101,7 +102,7 @@ var commandGroups = []struct {
 	cmds  []string
 }{
 	{"Backup", []string{"dump", "restore", "verify"}},
-	{"Scheduling", []string{"scheduler", "status", "history", "journal", "notifications"}},
+	{"Scheduling", []string{"scheduler", "status", "journal", "notifications"}},
 	{"License", []string{"license"}},
 	{"Maintenance", []string{"maintain"}},
 	{"Retention", []string{"prune", "archive", "list"}},
@@ -496,6 +497,31 @@ Commands:
 			}
 			globalJournalConfig.DSN = dsn
 		}
+		if journalCfg.Enabled != nil && !*journalCfg.Enabled {
+			globalJournalConfig.Disabled = true
+		}
+		tuned := journalCfg.Capture != nil || journalCfg.Retention != nil || journalCfg.HistoryRetention != nil
+		if tuned && license.Community() {
+			log.Warn("startup", "journal tuning requires a Supporter license; using defaults")
+		} else {
+			if journalCfg.Capture != nil {
+				globalJournalCapture = *journalCfg.Capture
+			}
+			if journalCfg.Retention != nil {
+				if d, err := config.ParseRetention(*journalCfg.Retention); err == nil {
+					journal.SetTraceRetention(d)
+				} else {
+					log.Warn("startup", "invalid journal retention, using default", "value", *journalCfg.Retention)
+				}
+			}
+			if journalCfg.HistoryRetention != nil {
+				if d, err := config.ParseRetention(*journalCfg.HistoryRetention); err != nil {
+					log.Warn("startup", "invalid journal history retention, keeping full history", "value", *journalCfg.HistoryRetention)
+				} else if d > 0 {
+					journal.SetHistoryRetention(d)
+				}
+			}
+		}
 	}
 	license.SetStateDir(globalStateDir)
 
@@ -780,6 +806,8 @@ Commands:
 		runner.SetTaskLogging(taskEvents, taskProgress)
 		runner.SetTaskSink(recordJournalTask)
 		runner.SetNotificationTaskSink(recordJournalNotificationTask)
+		runner.SetCaptureDefault(globalJournalCapture)
+		log.SetCapture(recordJournalLog)
 		start := time.Now()
 		manualOpDetail = manualDetail{}
 		code := c.run(filtered)

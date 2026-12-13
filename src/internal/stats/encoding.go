@@ -139,6 +139,36 @@ const (
 	logDestBoth    = "3"
 )
 
+// journal capture level jf13
+const (
+	capTrace = "t" // trace
+	capDebug = "d" // debug
+	capInfo  = "i" // info
+	capWarn  = "w" // warn
+	capError = "e" // error
+	capNone  = "0" // explicitly disabled
+	capOther = "?" // unrecognized value
+)
+
+func captureCode(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "trace":
+		return capTrace
+	case "debug":
+		return capDebug
+	case "info":
+		return capInfo
+	case "warn", "warning":
+		return capWarn
+	case "error":
+		return capError
+	case "none":
+		return capNone
+	default:
+		return capOther
+	}
+}
+
 // checksum type jf8 (sv>=3) - types only, never hashes
 const (
 	csumNone  = "0" // none / unknown

@@ -5,7 +5,9 @@
 package config
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -263,8 +265,56 @@ const (
 )
 
 type JournalConfig struct {
-	Type string `yaml:"type"`
-	DSN  string `yaml:"dsn,omitempty"`
+	Type             string  `yaml:"type"`
+	DSN              string  `yaml:"dsn,omitempty"`
+	Enabled          *bool   `yaml:"enabled,omitempty"`
+	Capture          *string `yaml:"capture,omitempty"`
+	Retention        *string `yaml:"retention,omitempty"`
+	HistoryRetention *string `yaml:"history_retention,omitempty"`
+}
+
+type JobJournalConfig struct {
+	Capture *string `yaml:"capture,omitempty"`
+}
+
+func MaxJobWithin(jobs []JobConfig) time.Duration {
+	var best time.Duration
+	for i := range jobs {
+		r := jobs[i].Retention
+		if r == nil || r.Within == "" {
+			continue
+		}
+		if d, err := ParseRetention(r.Within); err == nil && d > best {
+			best = d
+		}
+	}
+	return best
+}
+
+func (c *Config) JournalTraceRetention(fallback time.Duration) time.Duration {
+	if c != nil && c.Journal != nil && c.Journal.Retention != nil && *c.Journal.Retention != "" {
+		if d, err := ParseRetention(*c.Journal.Retention); err == nil {
+			return d
+		}
+	}
+	best := fallback
+	if c != nil {
+		if derived := MaxJobWithin(c.Jobs); derived > 0 {
+			best = derived
+		}
+	}
+	return best
+}
+
+func (c *Config) JournalHistoryRetention() (time.Duration, bool) {
+	if c == nil || c.Journal == nil || c.Journal.HistoryRetention == nil || *c.Journal.HistoryRetention == "" {
+		return 0, false
+	}
+	d, err := ParseRetention(*c.Journal.HistoryRetention)
+	if err != nil || d <= 0 {
+		return 0, false
+	}
+	return d, true
 }
 
 type StartupConfig struct {
@@ -620,6 +670,40 @@ func WriteStatsState(stateDir string, st *StatsState) error {
 		return fmt.Errorf("writing usage stats state: %w", err)
 	}
 	return os.Rename(tmp, p)
+}
+
+func ReadInstanceID(stateDir string) string {
+	st, err := ReadStatsState(stateDir)
+	if err != nil || st == nil {
+		return ""
+	}
+	return st.InstanceID
+}
+
+func EnsureInstanceID(stateDir string) (string, error) {
+	if stateDir == "" {
+		return "", errors.New("no state.dir configured - state is ephemeral")
+	}
+	st, err := ReadStatsState(stateDir)
+	if err != nil {
+		return "", err
+	}
+	if st.InstanceID != "" {
+		return st.InstanceID, nil
+	}
+	st.InstanceID = newInstanceID()
+	if err := WriteStatsState(stateDir, st); err != nil {
+		return "", err
+	}
+	return st.InstanceID, nil
+}
+
+func newInstanceID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%x", b[:])
 }
 
 func ReadVersionState(stateDir string) (*VersionState, error) {

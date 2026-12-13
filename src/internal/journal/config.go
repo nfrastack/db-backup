@@ -10,8 +10,11 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/nfrastack/db-backup/internal/config"
 )
 
 type Config struct {
@@ -19,7 +22,10 @@ type Config struct {
 	StateDir string
 	DSN      string
 	ReadOnly bool
+	Disabled bool
 }
+
+var ErrJournalDisabled = errors.New("journal is disabled")
 
 type Dialect interface {
 	Name() string
@@ -32,6 +38,9 @@ func Open(stateDir string) (*Store, error) {
 }
 
 func OpenConfig(cfg Config) (*Store, error) {
+	if cfg.Disabled {
+		return nil, ErrJournalDisabled
+	}
 	db, dialect, err := OpenDB(cfg)
 	if err != nil {
 		return nil, err
@@ -40,7 +49,33 @@ func OpenConfig(cfg Config) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, dialect: dialect}, nil
+	store := &Store{db: db, dialect: dialect, instanceID: resolveInstanceID(cfg)}
+	if !cfg.ReadOnly {
+		if err := ensureInstanceColumns(context.Background(), store.db); err != nil {
+			db.Close()
+			return nil, err
+		}
+		if err := ensureNotificationTables(context.Background(), store.db); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return store, nil
+}
+
+func resolveInstanceID(cfg Config) string {
+	if cfg.StateDir == "" {
+		return ""
+	}
+	if cfg.ReadOnly {
+		// Never create state from a read-only open.
+		return config.ReadInstanceID(cfg.StateDir)
+	}
+	id, err := config.EnsureInstanceID(cfg.StateDir)
+	if err != nil {
+		return ""
+	}
+	return id
 }
 
 func OpenDB(cfg Config) (*sql.DB, Dialect, error) {

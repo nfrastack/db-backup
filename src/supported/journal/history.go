@@ -29,6 +29,8 @@ type ArtifactFilter = journal.ArtifactFilter
 
 type Event = journal.Event
 
+type EventFilter = journal.EventFilter
+
 type Store struct {
 	db      *sql.DB
 	dialect journal.Dialect
@@ -39,6 +41,9 @@ func Open(stateDir string) (*Store, error) {
 }
 
 func OpenConfig(cfg journal.Config) (*Store, error) {
+	if cfg.Disabled {
+		return nil, journal.ErrJournalDisabled
+	}
 	db, dialect, err := journal.OpenDB(cfg)
 	if err != nil {
 		return nil, err
@@ -65,7 +70,7 @@ func (s *Store) queryRow(ctx context.Context, query string, args ...any) *sql.Ro
 func (s *Store) Run(ctx context.Context, runID string) (journal.Run, error) {
 	row := s.queryRow(ctx, `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,
-		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname, instance_id
 		FROM runs WHERE id = ?`, runID)
 	return scanRun(row)
 }
@@ -85,13 +90,17 @@ func (s *Store) ListRuns(ctx context.Context, filter Filter) ([]journal.Run, err
 		where = append(where, "queued_at_ns >= ?")
 		args = append(args, filter.Since.UTC().UnixNano())
 	}
+	if !filter.Until.IsZero() {
+		where = append(where, "queued_at_ns <= ?")
+		args = append(args, filter.Until.UTC().UnixNano())
+	}
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 100
 	}
 	query := `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,
-		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname, instance_id
 		FROM runs`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
@@ -183,7 +192,7 @@ func (s *Store) Events(ctx context.Context, runID string, limits ...int) ([]Even
 	if limit <= 0 {
 		limit = 1000
 	}
-	rows, err := s.query(ctx, `SELECT id, run_id, sequence, type, actor, occurred_at_ns, payload_json
+	rows, err := s.query(ctx, `SELECT id, run_id, sequence, type, actor, occurred_at_ns, instance_id, payload_json
 		FROM run_events WHERE run_id = ? ORDER BY sequence LIMIT ?`, runID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list run events: %w", err)
@@ -193,7 +202,55 @@ func (s *Store) Events(ctx context.Context, runID string, limits ...int) ([]Even
 	for rows.Next() {
 		var event Event
 		var occurredAt int64
-		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.PayloadJSON); err != nil {
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.InstanceID, &event.PayloadJSON); err != nil {
+			return nil, fmt.Errorf("scan run event: %w", err)
+		}
+		event.OccurredAt = time.Unix(0, occurredAt).UTC()
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+func (s *Store) EventsFiltered(ctx context.Context, filter EventFilter) ([]Event, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 1000
+	}
+	query := `SELECT id, run_id, sequence, type, actor, occurred_at_ns, instance_id, payload_json
+		FROM run_events WHERE 1 = 1`
+	var args []any
+	if filter.RunID != "" {
+		query += " AND run_id = ?"
+		args = append(args, filter.RunID)
+	}
+	if !filter.Since.IsZero() {
+		query += " AND occurred_at_ns >= ?"
+		args = append(args, filter.Since.UTC().UnixNano())
+	}
+	if !filter.Until.IsZero() {
+		query += " AND occurred_at_ns <= ?"
+		args = append(args, filter.Until.UTC().UnixNano())
+	}
+	if len(filter.Types) > 0 {
+		placeholders := make([]string, len(filter.Types))
+		for i, eventType := range filter.Types {
+			placeholders[i] = "?"
+			args = append(args, eventType)
+		}
+		query += " AND type IN (" + strings.Join(placeholders, ", ") + ")"
+	}
+	query += " ORDER BY occurred_at_ns, sequence, id LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list filtered events: %w", err)
+	}
+	defer rows.Close()
+	var events []Event
+	for rows.Next() {
+		var event Event
+		var occurredAt int64
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.InstanceID, &event.PayloadJSON); err != nil {
 			return nil, fmt.Errorf("scan run event: %w", err)
 		}
 		event.OccurredAt = time.Unix(0, occurredAt).UTC()
@@ -203,13 +260,45 @@ func (s *Store) Events(ctx context.Context, runID string, limits ...int) ([]Even
 }
 
 func init() {
+	if err := probeCommunityGate(context.Background()); err != nil {
+		journal.SetHistoryProvider(func(context.Context, journal.Config, journal.HistoryFilter) ([]journal.Run, error) {
+			return nil, err
+		})
+		journal.SetArtifactHistoryProvider(func(context.Context, journal.Config, journal.ArtifactFilter) ([]journal.Artifact, error) {
+			return nil, err
+		})
+		journal.SetEventProvider(func(context.Context, journal.Config, string, int) ([]journal.Event, error) {
+			return nil, err
+		})
+		journal.SetEventWindowProvider(func(context.Context, journal.Config, journal.EventFilter) ([]journal.Event, error) {
+			return nil, err
+		})
+		return
+	}
 	journal.SetHistoryProvider(queryHistory)
 	journal.SetArtifactHistoryProvider(queryArtifacts)
 	journal.SetEventProvider(queryEvents)
+	journal.SetEventWindowProvider(queryEventsWindow)
+}
+
+func probeCommunityGate(ctx context.Context) error {
+	dir, err := os.MkdirTemp("", "dbb-gate")
+	if err != nil {
+		return nil
+	}
+	defer os.RemoveAll(dir)
+	cfg := journal.Config{Type: "sqlite", StateDir: dir}
+	if _, err := journal.CommunityHistory(ctx, cfg, journal.HistoryFilter{Limit: 1 << 30}); err == nil {
+		return fmt.Errorf("journal: community history gate failed integrity check")
+	}
+	if _, err := journal.CommunityArtifactHistory(ctx, cfg, journal.ArtifactFilter{Limit: 1 << 30}); err == nil {
+		return fmt.Errorf("journal: community artifact gate failed integrity check")
+	}
+	return nil
 }
 
 func queryHistory(ctx context.Context, cfg journal.Config, filter journal.HistoryFilter) ([]journal.Run, error) {
-	advanced := filter.Status != "" || !filter.Since.IsZero()
+	advanced := filter.Status != "" || !filter.Since.IsZero() || !filter.Until.IsZero()
 	if advanced {
 		if _, err := license.RequireValidLicense(); err != nil {
 			return nil, fmt.Errorf("filtered history requires a Supporter license: %w", err)
@@ -230,6 +319,7 @@ func queryHistory(ctx context.Context, cfg journal.Config, filter journal.Histor
 			JobName: filter.JobName,
 			Status:  filter.Status,
 			Since:   filter.Since,
+			Until:   filter.Until,
 			Limit:   filter.Limit,
 		})
 	}
@@ -249,6 +339,18 @@ func queryEvents(ctx context.Context, cfg journal.Config, runID string, limit in
 		return nil, err
 	}
 	return store.Events(ctx, runID, limit)
+}
+
+func queryEventsWindow(ctx context.Context, cfg journal.Config, filter journal.EventFilter) ([]journal.Event, error) {
+	if _, err := license.RequireValidLicense(); err != nil {
+		return nil, fmt.Errorf("full event export requires a Supporter license: %w", err)
+	}
+	store, err := OpenConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	return store.EventsFiltered(ctx, filter)
 }
 
 func queryArtifacts(ctx context.Context, cfg journal.Config, filter journal.ArtifactFilter) ([]journal.Artifact, error) {
@@ -306,7 +408,7 @@ func scanRun(row scanner) (journal.Run, error) {
 		&run.ID, &run.JobName, &run.JobRevision, &run.Trigger, &run.Engine, &run.Status, &run.Attempt,
 		&queuedAt, &startedAt, &finishedAt, &run.ErrorCategory, &run.ErrorMessage, &run.MetricsJSON,
 		&run.ToolVersion, &run.ToolCommit, &run.ToolBuildDate, &run.ToolEdition,
-		&run.ExecutionMode, &run.Environment, &run.Hostname,
+		&run.ExecutionMode, &run.Environment, &run.Hostname, &run.InstanceID,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return journal.Run{}, err

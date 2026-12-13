@@ -101,6 +101,7 @@ type JobConfig struct {
 	Hooks                *HooksConfig        `yaml:"hooks"`
 	LogLevel             string              `yaml:"log_level"`
 	Log                  *JobLogConfig       `yaml:"log,omitempty"`
+	Journal              *JobJournalConfig   `yaml:"journal,omitempty"`
 	LogEvents            *bool               `yaml:"log_events,omitempty"`
 	LogProgress          *bool               `yaml:"log_progress,omitempty"`
 	LogPath              string              `yaml:"log_path,omitempty"`
@@ -173,6 +174,20 @@ type MaintenanceConfig struct {
 	CheckTables *bool  `yaml:"check_tables,omitempty"`
 	Compact     *bool  `yaml:"compact,omitempty"`
 	MemoryPurge *bool  `yaml:"memory_purge,omitempty"`
+	// PostgreSQL PG19 maintenance (all optional, default off/zero = legacy behavior).
+	VacuumSkipLocked       *bool    `yaml:"vacuum_skip_locked,omitempty"`
+	VacuumTruncate         *bool    `yaml:"vacuum_truncate,omitempty"`
+	VacuumParallel         *int     `yaml:"vacuum_parallel,omitempty"`
+	VacuumBufferUsageLimit string   `yaml:"vacuum_buffer_usage_limit,omitempty"`
+	VacuumCostDelayMs      *int     `yaml:"vacuum_cost_delay_ms,omitempty"`
+	VacuumCostLimit        *int     `yaml:"vacuum_cost_limit,omitempty"`
+	VacuumSchemas          []string `yaml:"vacuum_schemas,omitempty"`
+	VacuumTables           []string `yaml:"vacuum_tables,omitempty"`
+	VacuumExcludeTables    []string `yaml:"vacuum_exclude_tables,omitempty"`
+	AnalyzeMode            string   `yaml:"analyze_mode,omitempty"`
+	RepackTables           []string `yaml:"repack_tables,omitempty"`
+	RepackConcurrently     *bool    `yaml:"repack_concurrently,omitempty"`
+	RepackDiskMargin       float64  `yaml:"repack_disk_margin,omitempty"`
 }
 
 func ValidateJobObjects(engine string, d *DatabaseList, jobName string) error {

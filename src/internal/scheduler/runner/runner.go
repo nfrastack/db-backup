@@ -61,7 +61,7 @@ type TaskEvent struct {
 	RunID         string
 	TaskID        string
 	TaskSeq       int
-	Kind          string
+	Phase         string
 	Name          string
 	Status        string
 	Attempt       int
@@ -92,9 +92,9 @@ var (
 	recordOutcome        OutcomeSink
 	artifactSink         ArtifactSink
 	taskSink             TaskSink
-	notificationTaskSink NotificationTaskSink
 	taskEventsDefault    bool
 	taskProgressDefault  bool
+	notificationTaskSink NotificationTaskSink
 	dryRun               atomic.Bool
 )
 
@@ -130,6 +130,9 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 	}
 	if job.RunID == "" {
 		job.RunID = RandomID(4)
+	}
+	if job.Journal != nil && job.Journal.Capture != nil {
+		SetCaptureJob(job.Name, *job.Journal.Capture)
 	}
 
 	if stale, age := versionPkg.StaleDevBuild(time.Now()); stale {
@@ -535,13 +538,20 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 	startedTasks := make(map[string]bool)
 	finishedTasks := make(map[string]bool)
 	var taskMu sync.Mutex
+	phaseTaskID := func(phase string) string {
+		if dbName == "" {
+			return phase
+		}
+		return phase + "@" + dbName
+	}
 	emitTask := func(action, taskID, status, category, message string) {
+		taskID = phaseTaskID(taskID)
 		if taskSeqByID[taskID] == 0 {
 			return
 		}
 		emitTaskEvent(job, TaskEvent{
 			Action: action, RunID: job.RunID, TaskID: taskID, TaskSeq: taskSeqByID[taskID],
-			Kind: "phase", Name: taskNameByID[taskID], Status: status, Attempt: 1,
+			Phase: "phase", Name: taskNameByID[taskID], Status: status, Attempt: 1,
 			OccurredAt: time.Now().UTC(), ErrorCategory: category, ErrorMessage: message,
 		})
 	}
@@ -564,11 +574,12 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		emitTask("finish", taskID, status, category, message)
 	}
 	addTask := func(taskID string, seq int, name string) {
+		taskID = phaseTaskID(taskID)
 		taskSeqByID[taskID] = seq
 		taskNameByID[taskID] = name
 		emitTaskEvent(job, TaskEvent{
 			Action: "create", RunID: job.RunID, TaskID: taskID, TaskSeq: seq,
-			Kind: "phase", Name: name, Status: "queued", Attempt: 1, OccurredAt: time.Now().UTC(),
+			Phase: "phase", Name: name, Status: "queued", Attempt: 1, OccurredAt: time.Now().UTC(),
 		})
 	}
 	addTask("dump", 1, "Dump")
@@ -640,8 +651,8 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		prog.setTable(db, table)
 		if taskProgressEnabled(job) {
 			emitTaskEvent(job, TaskEvent{
-				Action: "progress", RunID: job.RunID, TaskID: "dump", TaskSeq: taskSeqByID["dump"],
-				Kind: "phase", Name: taskNameByID["dump"], Status: "running", Attempt: 1,
+				Action: "progress", RunID: job.RunID, TaskID: phaseTaskID("dump"), TaskSeq: taskSeqByID[phaseTaskID("dump")],
+				Phase: "phase", Name: taskNameByID[phaseTaskID("dump")], Status: "running", Attempt: 1,
 				OccurredAt: time.Now().UTC(), Message: db + "." + table,
 			})
 		}
@@ -1105,6 +1116,62 @@ func SetTaskSink(f TaskSink) { taskSink = f }
 
 func SetNotificationTaskSink(f NotificationTaskSink) { notificationTaskSink = f }
 
+var captureMu sync.RWMutex
+var captureDefault = log.LevelWarn
+var captureFloors = make(map[string]log.Level)
+var captureWarned = make(map[string]bool)
+
+func parseCaptureLevel(s string) log.Level {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "trace":
+		return log.LevelTrace
+	case "debug":
+		return log.LevelDebug
+	case "info":
+		return log.LevelInfo
+	case "error":
+		return log.LevelError
+	case "none":
+		return log.LevelNone
+	case "warn", "warning":
+		return log.LevelWarn
+	default:
+		return log.LevelWarn
+	}
+}
+
+func SetCaptureDefault(levelName string) {
+	captureMu.Lock()
+	captureDefault = parseCaptureLevel(levelName)
+	captureMu.Unlock()
+}
+
+func SetCaptureJob(name, levelName string) {
+	captureMu.Lock()
+	defer captureMu.Unlock()
+	if name == "" || levelName == "" {
+		delete(captureFloors, name)
+		return
+	}
+	if license.Community() {
+		if !captureWarned[name] {
+			captureWarned[name] = true
+			log.Warn("backup", "journal capture tuning requires a Supporter license; using default", "job", name)
+		}
+		return
+	}
+	captureFloors[name] = parseCaptureLevel(levelName)
+}
+
+func CaptureFloorForJob(name string) log.Level {
+	captureMu.RLock()
+	defer captureMu.RUnlock()
+	if lvl, ok := captureFloors[name]; ok {
+		return lvl
+	}
+	return captureDefault
+}
+
 func SetTaskLogging(events, progress bool) {
 	taskEventsDefault = events
 	taskProgressDefault = progress
@@ -1152,7 +1219,7 @@ func emitTaskEvent(job config.JobConfig, event TaskEvent) {
 	}
 	fields := []any{
 		"status", event.Status, "task_id", event.TaskID, "task_seq", event.TaskSeq,
-		"task_kind", event.Kind, "task_name", event.Name,
+		"task_phase", event.Phase, "task_name", event.Name,
 	}
 	if event.ErrorCategory != "" {
 		fields = append(fields, "error_category", event.ErrorCategory)

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,19 +16,20 @@ import (
 
 // decode the payload for human review
 type Decoded struct {
-	SchemaVersion   int          `json:"schema_version"`
-	InstanceID      string       `json:"instance_id"`
-	Tool            string       `json:"tool"`
-	Version         string       `json:"version"`
-	ReportedAt      string       `json:"reported_at,omitempty"`
-	PreviousVersion string       `json:"previous_version,omitempty"`
-	Runtime         Runtime      `json:"runtime"`
-	UptimeHours     int          `json:"uptime_hours"`
-	JobCount        int          `json:"job_count"`
-	Log             Log          `json:"log"`
-	ImageVersion    string       `json:"image_version,omitempty"`
-	Jobs            []Job        `json:"jobs"`
-	Options         *OptionUsage `json:"options,omitempty"`
+	SchemaVersion   int           `json:"schema_version"`
+	InstanceID      string        `json:"instance_id"`
+	Tool            string        `json:"tool"`
+	Version         string        `json:"version"`
+	ReportedAt      string        `json:"reported_at,omitempty"`
+	PreviousVersion string        `json:"previous_version,omitempty"`
+	Runtime         Runtime       `json:"runtime"`
+	UptimeHours     int           `json:"uptime_hours"`
+	JobCount        int           `json:"job_count"`
+	Log             Log           `json:"log"`
+	ImageVersion    string        `json:"image_version,omitempty"`
+	Jobs            []Job         `json:"jobs"`
+	Journal         *JournalUsage `json:"journal,omitempty"`
+	Options         *OptionUsage  `json:"options,omitempty"`
 }
 
 type OptionUsage struct {
@@ -52,6 +52,15 @@ type Log struct {
 }
 
 // decoded 15 field job entry
+// decoded journal usage block (see ReportBuilder.journalCode)
+type JournalUsage struct {
+	Enabled          bool   `json:"enabled"`
+	Capture          string `json:"capture,omitempty"`
+	Retention        string `json:"retention,omitempty"`
+	HistoryRetention string `json:"history_retention,omitempty"`
+	SizeKB           int64  `json:"size_kb,omitempty"`
+}
+
 type Job struct {
 	Database         string   `json:"database"`
 	Strategy         string   `json:"strategy"`
@@ -93,6 +102,15 @@ var (
 		stratIncr:  "incremental",
 		stratDiff:  "differential",
 		stratOther: "unknown",
+	}
+	captureNames = map[string]string{
+		capTrace: "trace",
+		capDebug: "debug",
+		capInfo:  "info",
+		capWarn:  "warn",
+		capError: "error",
+		capNone:  "none",
+		capOther: "unknown",
 	}
 	compressionNames = map[string]string{
 		compNone:  "none",
@@ -180,6 +198,8 @@ func DecodePayload(payload string) (*Decoded, error) {
 			d.ImageVersion = val
 		case "j":
 			d.Jobs = decodeJobs(val)
+		case "q":
+			d.Journal = decodeJournalUsage(val)
 		case "x":
 			if counts, err := decodeOptionCounts(val); err == nil && len(counts) > 0 {
 				d.Options = &OptionUsage{Counts: counts}
@@ -251,17 +271,6 @@ func (d *Decoded) String() string {
 		fmt.Fprintf(&b, "image_version     %s\n", d.ImageVersion)
 	}
 	fmt.Fprintf(&b, "job_count         %d\n", d.JobCount)
-	if d.Options != nil && len(d.Options.Counts) > 0 {
-		fmt.Fprintf(&b, "options:\n")
-		keys := make([]string, 0, len(d.Options.Counts))
-		for key := range d.Options.Counts {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			fmt.Fprintf(&b, "  %-40s %d\n", key, d.Options.Counts[key])
-		}
-	}
 	for i, j := range d.Jobs {
 		fmt.Fprintf(&b, "job %d:\n", i+1)
 		fmt.Fprintf(&b, "  database      %s\n", j.Database)
@@ -295,6 +304,22 @@ func (d *Decoded) String() string {
 		if j.Archived > 0 {
 			fmt.Fprintf(&b, "  archived      %d\n", j.Archived)
 		}
+	}
+	if d.Journal != nil {
+		fmt.Fprintf(&b, "journal       enabled=%t", d.Journal.Enabled)
+		if d.Journal.Capture != "" {
+			fmt.Fprintf(&b, " capture=%s", d.Journal.Capture)
+		}
+		if d.Journal.Retention != "" {
+			fmt.Fprintf(&b, " retention=%s", d.Journal.Retention)
+		}
+		if d.Journal.HistoryRetention != "" {
+			fmt.Fprintf(&b, " history_retention=%s", d.Journal.HistoryRetention)
+		}
+		if d.Journal.SizeKB > 0 {
+			fmt.Fprintf(&b, " size=%s", humanKB(d.Journal.SizeKB))
+		}
+		fmt.Fprintln(&b)
 	}
 	return b.String()
 }
@@ -338,6 +363,25 @@ func atoiCode64(s string) int64 {
 
 func decodeBool(code string) bool {
 	return code == flagYes
+}
+
+func decodeJournalUsage(val string) *JournalUsage {
+	parts := strings.Split(val, ":")
+	for len(parts) < 5 {
+		parts = append(parts, "")
+	}
+	size, _ := strconv.Atoi(parts[4])
+	capture, ok := captureNames[parts[1]]
+	if parts[1] != "" && !ok {
+		capture = parts[1]
+	}
+	return &JournalUsage{
+		Enabled:          decodeBool(parts[0]),
+		Capture:          capture,
+		Retention:        parts[2],
+		HistoryRetention: parts[3],
+		SizeKB:           int64(size),
+	}
 }
 
 func decodeJobs(val string) []Job {

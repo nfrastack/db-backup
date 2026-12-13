@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -82,7 +83,9 @@ func runManualDump(ctx context.Context, job config.JobConfig) error {
 	}
 	store, err := journal.OpenConfig(globalJournalConfig)
 	if err != nil {
-		log.Warn("backup", "execution journal open failed", "error", err.Error())
+		if !errors.Is(err, journal.ErrJournalDisabled) {
+			log.Warn("backup", "execution journal open failed", "error", err.Error())
+		}
 		return runner.Run(ctx, job, "manual")
 	}
 	defer store.Close()
@@ -104,7 +107,7 @@ func runManualDump(ctx context.Context, job config.JobConfig) error {
 		ID: job.RunID, JobName: job.Name, JobRevision: journal.Hash(revisionJob), Trigger: "manual",
 		Engine: job.Type, QueuedAt: time.Now().UTC(), ToolVersion: versionPkg.Version,
 		ToolCommit: versionPkg.Commit, ToolBuildDate: versionPkg.BuildDate, ToolEdition: license.Edition(),
-		ExecutionMode: mode, Environment: environment, Hostname: hostname,
+		ExecutionMode: mode, Environment: environment, Hostname: hostname, InstanceID: store.InstanceID(),
 	}
 	if err := store.CreateRun(ctx, run); err != nil {
 		log.Warn("backup", "execution journal run create failed", "error", err.Error())
@@ -202,6 +205,7 @@ func cmdDump(args []string) int {
 			fmt.Fprintf(os.Stderr, "ERROR: config: %v\n", err)
 			return 1
 		}
+		applyDerivedJournalRetention(cfg)
 
 		if len(fs.Args()) > 0 {
 			jobName := fs.Arg(0)

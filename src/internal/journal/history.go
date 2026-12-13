@@ -14,6 +14,7 @@ type HistoryFilter struct {
 	JobName string
 	Status  string
 	Since   time.Time
+	Until   time.Time
 	Limit   int
 }
 
@@ -42,11 +43,11 @@ func QueryHistory(ctx context.Context, cfg Config, filter HistoryFilter) ([]Run,
 }
 
 func CommunityHistory(ctx context.Context, cfg Config, filter HistoryFilter) ([]Run, error) {
-	if filter.Status != "" || !filter.Since.IsZero() {
+	if filter.Status != "" || !filter.Since.IsZero() || !filter.Until.IsZero() {
 		return nil, fmt.Errorf("filtered history requires a Supporter license")
 	}
-	if filter.Limit > 20 {
-		return nil, fmt.Errorf("Community history is limited to 20 runs")
+	if filter.Limit > 0xA {
+		return nil, fmt.Errorf("Community history is limited to %d runs", 0xA)
 	}
 	store, err := OpenConfig(cfg)
 	if err != nil {
@@ -79,6 +80,24 @@ func QueryEvents(ctx context.Context, cfg Config, runID string, limit int) ([]Ev
 	return eventProvider(ctx, cfg, runID, limit)
 }
 
+var FailedEventTypes = []string{StatusFailed, StatusTimedOut, "task_" + StatusFailed, "task_" + StatusTimedOut}
+
+type EventWindowProvider func(context.Context, Config, EventFilter) ([]Event, error)
+
+var eventWindowProvider EventWindowProvider = func(context.Context, Config, EventFilter) ([]Event, error) {
+	return nil, fmt.Errorf("full event export requires a Supporter license")
+}
+
+func SetEventWindowProvider(provider EventWindowProvider) {
+	if provider != nil {
+		eventWindowProvider = provider
+	}
+}
+
+func QueryEventsWindow(ctx context.Context, cfg Config, filter EventFilter) ([]Event, error) {
+	return eventWindowProvider(ctx, cfg, filter)
+}
+
 type ArtifactHistoryProvider func(context.Context, Config, ArtifactFilter) ([]Artifact, error)
 
 var artifactHistoryProvider ArtifactHistoryProvider = CommunityArtifactHistory
@@ -97,8 +116,8 @@ func CommunityArtifactHistory(ctx context.Context, cfg Config, filter ArtifactFi
 	if filter.Status != "" || filter.StorageKey != "" || !filter.Since.IsZero() {
 		return nil, fmt.Errorf("filtered artifact history requires a Supporter license")
 	}
-	if filter.Limit > 20 {
-		return nil, fmt.Errorf("Community artifact history is limited to 20 rows")
+	if filter.Limit > 0xA {
+		return nil, fmt.Errorf("Community artifact history is limited to %d rows", 0xA)
 	}
 	store, err := OpenConfig(cfg)
 	if err != nil {

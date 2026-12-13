@@ -6,11 +6,10 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -18,9 +17,71 @@ import (
 	"github.com/nfrastack/db-backup/internal/journal"
 )
 
+func statusActiveColumns() []textColumn {
+	return []textColumn{
+		{"id", "RUN ID", 12},
+		{"job", "JOB", 20},
+		{"engine", "ENGINE", 10},
+		{"status", "STATUS", 10},
+		{"queued", "QUEUED", 25},
+	}
+}
+
+func statusLatestColumns() []textColumn {
+	return []textColumn{
+		{"job", "JOB", 20},
+		{"engine", "ENGINE", 10},
+		{"status", "STATUS", 10},
+		{"id", "RUN ID", 12},
+		{"finished", "FINISHED", 25},
+	}
+}
+
+func statusVersionColumns() []textColumn {
+	return []textColumn{
+		{"time", "TIME", 25},
+		{"event", "EVENT", 18},
+		{"version", "VERSION", 16},
+		{"previous", "PREVIOUS", 16},
+		{"mode", "MODE", 10},
+		{"environment", "ENVIRONMENT", 12},
+		{"host", "HOST", 0},
+	}
+}
+
+func filterTableColumns(table, selected []textColumn) []textColumn {
+	keep := make(map[string]bool, len(selected))
+	for _, c := range selected {
+		keep[c.key] = true
+	}
+	var out []textColumn
+	for _, c := range table {
+		if keep[c.key] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func renderStatusTable(writer io.Writer, cols []textColumn, rows []map[string]string) {
+	hdr := make([]any, len(cols))
+	for i, c := range cols {
+		hdr[i] = c.header
+	}
+	fmt.Fprintf(writer, textTableFormat(cols), hdr...)
+	for _, r := range rows {
+		vals := make([]any, len(cols))
+		for i, c := range cols {
+			vals[i] = r[c.key]
+		}
+		fmt.Fprintf(writer, textTableFormat(cols), vals...)
+	}
+}
+
 type statusOutput struct {
-	Active []journal.Run `json:"active"`
-	Latest []journal.Run `json:"latest"`
+	Instance string        `json:"instance_id,omitempty"`
+	Active   []journal.Run `json:"active"`
+	Latest   []journal.Run `json:"latest"`
 }
 
 func cmdStatus(args []string) int {
@@ -37,8 +98,7 @@ func cmdStatus(args []string) int {
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	jobName := fs.String("job", positional, "Filter by job name")
 	format := fs.String("format", "text", "Output format (text|json)")
-	trace := fs.Bool("trace", false, "Include trace for a run ID")
-	traceLimit := fs.Int("trace-limit", 1000, "Maximum trace events")
+	columns := fs.String("columns", "", "Comma-separated columns to show in text output (default all)")
 	fs.Parse(filteredArgs)
 	if positional != "" && *jobName != positional {
 		fmt.Fprintln(os.Stderr, "ERROR: status: positional name and --job cannot be combined")
@@ -54,19 +114,6 @@ func cmdStatus(args []string) int {
 	}
 	defer store.Close()
 	ctx := context.Background()
-	if positional != "" {
-		if _, err := store.Run(ctx, positional); err == nil {
-			return cmdStatusRun(positional, filteredArgs)
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
-			return 1
-		}
-		if *trace {
-			fmt.Fprintln(os.Stderr, "ERROR: status: --trace requires a valid run ID")
-			return 1
-		}
-		_ = traceLimit
-	}
 	active, err := store.ActiveRuns(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
@@ -98,7 +145,7 @@ func cmdStatus(args []string) int {
 		seen[run.JobName] = true
 		latest = append(latest, run)
 	}
-	out := statusOutput{Active: active, Latest: latest}
+	out := statusOutput{Instance: store.InstanceID(), Active: active, Latest: latest}
 	if *format == "json" {
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
@@ -108,150 +155,58 @@ func cmdStatus(args []string) int {
 		fmt.Println(string(data))
 		return 0
 	}
+	if out.Instance != "" {
+		fmt.Fprintf(os.Stdout, "Instance: %s\n", out.Instance)
+	}
 	if len(out.Active) > 0 {
-		fmt.Fprintln(os.Stdout, "ACTIVE")
-		fmt.Fprintf(os.Stdout, "%-12s %-20s %-10s %-10s %s\n", "RUN ID", "JOB", "ENGINE", "STATUS", "QUEUED")
-		for _, run := range out.Active {
-			fmt.Fprintf(os.Stdout, "%-12s %-20s %-10s %-10s %s\n", run.ID, run.JobName, run.Engine, run.Status, run.QueuedAt.Format(time.RFC3339))
+		selected, err := parseColumnsFlag(*columns, runListColumns())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
+			return 1
 		}
+		cols := filterTableColumns(statusActiveColumns(), selected)
+		if len(cols) == 0 {
+			fmt.Fprintf(os.Stderr, "ERROR: status: no --columns values apply to ACTIVE (valid: id, job, engine, status, queued)\n")
+			return 1
+		}
+		rows := make([]map[string]string, 0, len(out.Active))
+		for _, run := range out.Active {
+			rows = append(rows, map[string]string{
+				"id": run.ID, "job": run.JobName, "engine": run.Engine,
+				"status": run.Status, "queued": displayTime(run.QueuedAt).Format(time.RFC3339),
+			})
+		}
+		fmt.Fprintln(os.Stdout, "ACTIVE")
+		renderStatusTable(os.Stdout, cols, rows)
 		fmt.Fprintln(os.Stdout)
 	}
 	if len(out.Latest) > 0 {
-		fmt.Fprintln(os.Stdout, "LATEST")
-		fmt.Fprintf(os.Stdout, "%-20s %-10s %-10s %-12s %s\n", "JOB", "ENGINE", "STATUS", "RUN ID", "FINISHED")
+		selected, err := parseColumnsFlag(*columns, runListColumns())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
+			return 1
+		}
+		cols := filterTableColumns(statusLatestColumns(), selected)
+		if len(cols) == 0 {
+			fmt.Fprintf(os.Stderr, "ERROR: status: no --columns values apply to LATEST (valid: job, engine, status, id, finished)\n")
+			return 1
+		}
+		rows := make([]map[string]string, 0, len(out.Latest))
 		for _, run := range out.Latest {
 			finished := "-"
 			if !run.FinishedAt.IsZero() {
-				finished = run.FinishedAt.Format(time.RFC3339)
+				finished = displayTime(run.FinishedAt).Format(time.RFC3339)
 			}
-			fmt.Fprintf(os.Stdout, "%-20s %-10s %-10s %-12s %s\n", run.JobName, run.Engine, run.Status, run.ID, finished)
+			rows = append(rows, map[string]string{
+				"job": run.JobName, "engine": run.Engine, "status": run.Status,
+				"id": run.ID, "finished": finished,
+			})
 		}
+		fmt.Fprintln(os.Stdout, "LATEST")
+		renderStatusTable(os.Stdout, cols, rows)
 		return 0
 	}
 	fmt.Fprintln(os.Stdout, "No job runs recorded")
-	return 0
-}
-
-type runStatusOutput struct {
-	Run       journal.Run        `json:"run"`
-	Tasks     []journal.Task     `json:"tasks"`
-	Artifacts []journal.Artifact `json:"artifacts"`
-	Events    []journal.Event    `json:"events,omitempty"`
-}
-
-func cmdStatusRun(runID string, args []string) int {
-	fs := flag.NewFlagSet("status "+runID, flag.ExitOnError)
-	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
-	format := fs.String("format", "text", "Output format (text|json)")
-	trace := fs.Bool("trace", false, "Include the structured event trace")
-	traceLimit := fs.Int("trace-limit", 1000, "Maximum trace events")
-	fs.Parse(args)
-	cfg := globalJournalConfig
-	cfg.StateDir = *stateDir
-	store, err := journal.OpenConfig(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
-		return 1
-	}
-	defer store.Close()
-	ctx := context.Background()
-	run, err := store.Run(ctx, runID)
-	if errors.Is(err, sql.ErrNoRows) {
-		fmt.Fprintf(os.Stderr, "ERROR: status: run %q not found\n", runID)
-		return 1
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
-		return 1
-	}
-	tasks, err := store.TasksForRun(ctx, runID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
-		return 1
-	}
-	artifacts, err := store.ArtifactsForRun(ctx, runID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
-		return 1
-	}
-	if tasks == nil {
-		tasks = []journal.Task{}
-	}
-	if artifacts == nil {
-		artifacts = []journal.Artifact{}
-	}
-	var events []journal.Event
-	if *trace {
-		if *traceLimit <= 0 || *traceLimit > 10000 {
-			fmt.Fprintln(os.Stderr, "ERROR: status: --trace-limit must be between 1 and 10000")
-			return 1
-		}
-		events, err = store.Events(ctx, runID, *traceLimit)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
-			return 1
-		}
-		if events == nil {
-			events = []journal.Event{}
-		}
-	}
-	out := runStatusOutput{Run: run, Tasks: tasks, Artifacts: artifacts, Events: events}
-	if *format == "json" {
-		data, err := json.MarshalIndent(out, "", "  ")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: status: %v\n", err)
-			return 1
-		}
-		fmt.Println(string(data))
-		return 0
-	}
-	fmt.Fprintf(os.Stdout, "Run:     %s\nJob:     %s\nEngine:  %s\nStatus:  %s\nTrigger: %s\n",
-		run.ID, run.JobName, run.Engine, run.Status, run.Trigger)
-	fmt.Fprintf(os.Stdout, "Queued:  %s\n", run.QueuedAt.Format(time.RFC3339))
-	if !run.StartedAt.IsZero() {
-		fmt.Fprintf(os.Stdout, "Started: %s\n", run.StartedAt.Format(time.RFC3339))
-	}
-	if !run.FinishedAt.IsZero() {
-		fmt.Fprintf(os.Stdout, "Finished: %s\n", run.FinishedAt.Format(time.RFC3339))
-		if !run.StartedAt.IsZero() {
-			fmt.Fprintf(os.Stdout, "Duration: %s\n", run.FinishedAt.Sub(run.StartedAt).Round(time.Millisecond))
-		}
-	}
-	if run.ErrorCategory != "" || run.ErrorMessage != "" {
-		fmt.Fprintf(os.Stdout, "Error:   %s %s\n", run.ErrorCategory, run.ErrorMessage)
-	}
-	if len(tasks) > 0 {
-		fmt.Fprintln(os.Stdout, "\nTASKS")
-		fmt.Fprintf(os.Stdout, "%-4s %-16s %-12s %-10s %s\n", "SEQ", "TASK", "STATUS", "DURATION", "ERROR")
-		for _, task := range tasks {
-			duration := "-"
-			if !task.StartedAt.IsZero() && !task.FinishedAt.IsZero() {
-				duration = task.FinishedAt.Sub(task.StartedAt).Round(time.Millisecond).String()
-			}
-			errorText := task.ErrorCategory
-			if task.ErrorMessage != "" {
-				if errorText != "" {
-					errorText += ": "
-				}
-				errorText += task.ErrorMessage
-			}
-			fmt.Fprintf(os.Stdout, "%02d  %-16s %-12s %-10s %s\n", task.TaskSeq, task.TaskID, task.Status, duration, errorText)
-		}
-	}
-	if len(artifacts) > 0 {
-		fmt.Fprintln(os.Stdout, "\nARTIFACTS")
-		for _, artifact := range artifacts {
-			fmt.Fprintf(os.Stdout, "%s  %s  %s  %d bytes\n", artifact.StorageKey, artifact.Status, artifact.ArtifactPath, artifact.StoredSize)
-		}
-	}
-	if *trace {
-		fmt.Fprintln(os.Stdout, "\nTRACE")
-		fmt.Fprintf(os.Stdout, "%-4s %-20s %-18s %-10s %s\n", "SEQ", "TIME", "EVENT", "ACTOR", "PAYLOAD")
-		for _, event := range events {
-			fmt.Fprintf(os.Stdout, "%-4d %-20s %-18s %-10s %s\n",
-				event.Sequence, event.OccurredAt.Format(time.RFC3339Nano), event.Type, event.Actor, event.PayloadJSON)
-		}
-	}
 	return 0
 }
 
@@ -261,6 +216,7 @@ func cmdStatusVersions(args []string) int {
 	eventType := fs.String("type", "", "Filter by event type")
 	limit := fs.Int("limit", 100, "Maximum events to return")
 	format := fs.String("format", "text", "Output format (text|json)")
+	columns := fs.String("columns", "", "Comma-separated columns to show in text output (default all)")
 	fs.Parse(args)
 	if *limit <= 0 || *limit > 1000 {
 		fmt.Fprintln(os.Stderr, "ERROR: status versions: --limit must be between 1 and 1000")
@@ -295,12 +251,20 @@ func cmdStatusVersions(args []string) int {
 		fmt.Fprintln(os.Stdout, "No version events recorded")
 		return 0
 	}
-	fmt.Fprintf(os.Stdout, "%-20s %-18s %-16s %-16s %-10s %-12s %s\n",
-		"TIME", "EVENT", "VERSION", "PREVIOUS", "MODE", "ENVIRONMENT", "HOST")
-	for _, event := range events {
-		fmt.Fprintf(os.Stdout, "%-20s %-18s %-16s %-16s %-10s %-12s %s\n",
-			event.OccurredAt.Format(time.RFC3339), event.Type, event.ToolVersion,
-			event.PreviousVersion, event.ExecutionMode, event.Environment, event.Hostname)
+	versionCols, err := parseColumnsFlag(*columns, statusVersionColumns())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: status versions: %v\n", err)
+		return 1
 	}
+	versionRows := make([]map[string]string, 0, len(events))
+	for _, event := range events {
+		versionRows = append(versionRows, map[string]string{
+			"time":  displayTime(event.OccurredAt).Format(time.RFC3339),
+			"event": event.Type, "version": event.ToolVersion,
+			"previous": event.PreviousVersion, "mode": event.ExecutionMode,
+			"environment": event.Environment, "host": event.Hostname,
+		})
+	}
+	renderStatusTable(os.Stdout, versionCols, versionRows)
 	return 0
 }

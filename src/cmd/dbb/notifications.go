@@ -52,7 +52,7 @@ func recordJournalNotificationTask(job config.JobConfig, event runner.TaskEvent)
 	if err := notification.Emit(context.Background(), globalJournalConfig, job.NotificationCfg, journal.NotificationEvent{
 		Key: key, RunID: event.RunID, Type: eventType, Severity: severity, JobName: job.Name,
 		Engine: job.Type, Status: event.Status, TaskID: event.TaskID, TaskSeq: event.TaskSeq,
-		TaskKind: event.Kind, TaskName: event.Name, Payload: payload, OccurredAt: event.OccurredAt,
+		TaskKind: event.Phase, TaskName: event.Name, Payload: payload, OccurredAt: event.OccurredAt,
 	}); err != nil {
 		log.Warn("notifications", "task event failed", "run_id", event.RunID, "task_id", event.TaskID, "error", err.Error())
 	}

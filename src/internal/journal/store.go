@@ -58,12 +58,14 @@ type Run struct {
 	ExecutionMode string
 	Environment   string
 	Hostname      string
+	InstanceID    string
 }
 
 type Invocation struct {
 	ExecutionMode string
 	Environment   string
 	Hostname      string
+	InstanceID    string
 }
 
 type ToolEvent struct {
@@ -78,6 +80,7 @@ type ToolEvent struct {
 	ExecutionMode   string
 	Environment     string
 	Hostname        string
+	InstanceID      string
 	PayloadJSON     string
 }
 
@@ -88,6 +91,7 @@ type Event struct {
 	Type        string
 	Actor       string
 	OccurredAt  time.Time
+	InstanceID  string
 	PayloadJSON string
 }
 
@@ -96,7 +100,7 @@ type Task struct {
 	RunID         string
 	TaskID        string
 	TaskSeq       int
-	Kind          string
+	Phase         string `json:"phase"`
 	Name          string
 	Status        string
 	Attempt       int
@@ -144,118 +148,17 @@ type Artifact struct {
 	CreatedAt            time.Time
 }
 
-type NotificationEvent struct {
-	Key        string
-	RunID      string
-	Type       string
-	Severity   string
-	JobName    string
-	Engine     string
-	Status     string
-	TaskID     string
-	TaskSeq    int
-	TaskKind   string
-	TaskName   string
-	Payload    map[string]any
-	OccurredAt time.Time
-}
-
-type NotificationDestination struct {
-	Channel    string
-	Key        string
-	DedupeKey  string
-	Suppressed bool
-	Reason     string
-	Digest     bool
-}
-
-type Notification struct {
-	ID             int64
-	EventID        int64
-	EventKey       string
-	RunID          string
-	OccurredAt     time.Time
-	Type           string
-	Severity       string
-	JobName        string
-	Engine         string
-	Status         string
-	TaskID         string
-	TaskSeq        int
-	TaskKind       string
-	TaskName       string
-	PayloadJSON    string
-	Channel        string
-	DestinationKey string
-	DedupeKey      string
-	AttemptCount   int
-	NextAttemptAt  time.Time
-	LastError      string
-	DeliveryStatus string
-}
-
-type NotificationAttemptRecord struct {
-	Attempt      int
-	Status       string
-	ErrorMessage string
-	DurationMS   int64
-	OccurredAt   time.Time
-}
-
-type NotificationHistoryEntry struct {
-	Notification
-	Attempts []NotificationAttemptRecord
-	Decision string
-	Reason   string
-}
-
-type NotificationHistoryFilter struct {
-	Limit          int
-	Decision       string
-	Reason         string
-	Channel        string
-	JobName        string
-	EventType      string
-	DeliveryStatus string
-}
-
-type DigestBatch struct {
-	Channel        string
-	DestinationKey string
-	NextDigestAt   time.Time
-	Oldest         time.Time
-	Count          int
-}
-
-type digestItem struct {
-	id          int64
-	jobName     string
-	eventType   string
-	status      string
-	taskName    string
-	payloadJSON string
-	occurredAt  time.Time
-}
-
-type DigestState struct {
-	NextDigestAt time.Time
-	LastDigestAt time.Time
-	LastSentAt   time.Time
-}
-
-type DigestEvent struct {
-	JobName     string
-	EventType   string
-	Severity    string
-	Status      string
-	TaskName    string
-	PayloadJSON string
-	OccurredAt  time.Time
-}
-
 type Store struct {
-	db      *sql.DB
-	dialect Dialect
+	db         *sql.DB
+	dialect    Dialect
+	instanceID string
+}
+
+func (s *Store) InstanceID() string {
+	if s == nil {
+		return ""
+	}
+	return s.instanceID
 }
 
 func (s *Store) Close() error {
@@ -296,6 +199,9 @@ func (s *Store) CreateRun(ctx context.Context, run Run) error {
 	if run.MetricsJSON == "" {
 		run.MetricsJSON = "{}"
 	}
+	if run.InstanceID == "" {
+		run.InstanceID = s.instanceID
+	}
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -305,12 +211,12 @@ func (s *Store) CreateRun(ctx context.Context, run Run) error {
 	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO runs
 		(id, job_name, job_revision, trigger_name, engine, status, attempt, queued_at_ns,
 		 metrics_json, tool_version, tool_commit, tool_build_date, tool_edition,
-		 execution_mode, environment, hostname, created_at_ns, updated_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		 execution_mode, environment, hostname, instance_id, created_at_ns, updated_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		run.ID, run.JobName, run.JobRevision, run.Trigger, run.Engine, StatusQueued,
 		run.Attempt, run.QueuedAt.UTC().UnixNano(), run.MetricsJSON,
 		run.ToolVersion, run.ToolCommit, run.ToolBuildDate, run.ToolEdition,
-		run.ExecutionMode, run.Environment, run.Hostname, now.UnixNano(), now.UnixNano())
+		run.ExecutionMode, run.Environment, run.Hostname, run.InstanceID, now.UnixNano(), now.UnixNano())
 	if err != nil {
 		return fmt.Errorf("create run: %w", err)
 	}
@@ -380,7 +286,11 @@ func (s *Store) FinishRun(ctx context.Context, runID, status, category, message 
 		return fmt.Errorf("check finish run: %w", err)
 	}
 	if affected != 1 {
+		takeBufferedLogs(runID)
 		return ErrRunState
+	}
+	if err := flushBufferedLogsTx(ctx, tx, s.dialect, runID); err != nil {
+		return fmt.Errorf("flush buffered logs: %w", err)
 	}
 	payload, err := encodePayload(map[string]any{"category": category, "message": message})
 	if err != nil {
@@ -392,6 +302,8 @@ func (s *Store) FinishRun(ctx context.Context, runID, status, category, message 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit finish run: %w", err)
 	}
+	pruneOldLogEvents(ctx, s.db, s.dialect)
+	pruneOldRuns(ctx, s.db, s.dialect)
 	return nil
 }
 
@@ -425,10 +337,12 @@ func appendEventTx(ctx context.Context, tx *sql.Tx, dialect Dialect, runID, even
 	if err := tx.QueryRowContext(ctx, rebind(dialect, `SELECT COALESCE(MAX(sequence), 0) + 1 FROM run_events WHERE run_id = ?`), runID).Scan(&sequence); err != nil {
 		return fmt.Errorf("allocate event sequence: %w", err)
 	}
+	var instanceID string
+	_ = tx.QueryRowContext(ctx, rebind(dialect, `SELECT instance_id FROM runs WHERE id = ?`), runID).Scan(&instanceID)
 	_, err := tx.ExecContext(ctx, rebind(dialect, `INSERT INTO run_events
-		(run_id, sequence, type, actor, occurred_at_ns, payload_json)
-		VALUES (?, ?, ?, ?, ?, ?)`),
-		runID, sequence, eventType, actor, occurredAt.UTC().UnixNano(), payload)
+		(run_id, sequence, type, actor, occurred_at_ns, instance_id, payload_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`),
+		runID, sequence, eventType, actor, occurredAt.UTC().UnixNano(), instanceID, payload)
 	if err != nil {
 		return fmt.Errorf("append event: %w", err)
 	}
@@ -438,22 +352,115 @@ func appendEventTx(ctx context.Context, tx *sql.Tx, dialect Dialect, runID, even
 func (s *Store) Run(ctx context.Context, runID string) (Run, error) {
 	row := s.queryRow(ctx, `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,
-		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname, instance_id
 		FROM runs WHERE id = ?`, runID)
 	return scanRun(row)
+}
+
+var ErrRunAmbiguous = errors.New("run ID is ambiguous")
+
+func (s *Store) RunsByIDPrefix(ctx context.Context, prefix string, limit int) ([]Run, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 10
+	}
+	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	rows, err := s.query(ctx, `SELECT
+		id, job_name, job_revision, trigger_name, engine, status, attempt,
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname, instance_id
+		FROM runs WHERE id LIKE ? ESCAPE '\' ORDER BY queued_at_ns DESC, id DESC LIMIT ?`, esc.Replace(prefix)+"%", limit)
+	if err != nil {
+		return nil, fmt.Errorf("list runs by ID prefix: %w", err)
+	}
+	defer rows.Close()
+	var runs []Run
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
+}
+
+func (s *Store) ResolveRun(ctx context.Context, input string) (Run, error) {
+	if run, err := s.Run(ctx, input); err == nil {
+		return run, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Run{}, err
+	}
+	matches, err := s.RunsByIDPrefix(ctx, input, 11)
+	if err != nil {
+		return Run{}, err
+	}
+	if len(matches) == 0 {
+		return Run{}, sql.ErrNoRows
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	shown := matches
+	count := fmt.Sprint(len(matches))
+	truncated := ""
+	if len(shown) > 10 {
+		shown = shown[:10]
+		count += "+"
+		truncated = ", showing newest 10 (refine the prefix for more)"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "run %q is ambiguous (%s matches%s):", input, count, truncated)
+	for _, m := range shown {
+		fmt.Fprintf(&sb, "\n  %s  %-20s %-10s %s", m.ID, m.JobName, m.Status, m.QueuedAt.Format(time.RFC3339))
+	}
+	return Run{}, fmt.Errorf("%s: %w", sb.String(), ErrRunAmbiguous)
+}
+
+func (s *Store) RunBounds(ctx context.Context) (oldest, newest time.Time, total int, err error) {
+	row := s.queryRow(ctx, `SELECT COALESCE(MIN(queued_at_ns), 0), COALESCE(MAX(queued_at_ns), 0), COUNT(*) FROM runs`)
+	var minNS, maxNS int64
+	if err := row.Scan(&minNS, &maxNS, &total); err != nil {
+		return time.Time{}, time.Time{}, 0, fmt.Errorf("run bounds: %w", err)
+	}
+	if total == 0 {
+		return time.Time{}, time.Time{}, 0, nil
+	}
+	return time.Unix(0, minNS).UTC(), time.Unix(0, maxNS).UTC(), total, nil
+}
+
+func (s *Store) CountEvents(ctx context.Context) (int, error) {
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM run_events`).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count events: %w", err)
+	}
+	return total, nil
+}
+
+func (s *Store) CountTasks(ctx context.Context) (int, error) {
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM run_tasks`).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count tasks: %w", err)
+	}
+	return total, nil
+}
+
+func (s *Store) ArtifactTotals(ctx context.Context) (count int, storedBytes int64, err error) {
+	if err := s.queryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(stored_size), 0) FROM run_artifacts`).Scan(&count, &storedBytes); err != nil {
+		return 0, 0, fmt.Errorf("artifact totals: %w", err)
+	}
+	return count, storedBytes, nil
 }
 
 func (s *Store) RecentRuns(ctx context.Context, jobName string) ([]Run, error) {
 	query := `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,
-		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname, instance_id
 		FROM runs`
 	var args []any
 	if jobName != "" {
 		query += " WHERE job_name = ?"
 		args = append(args, jobName)
 	}
-	query += " ORDER BY queued_at_ns DESC, id DESC LIMIT 20"
+	query += fmt.Sprintf(" ORDER BY queued_at_ns DESC, id DESC LIMIT %d", 0xA)
 	rows, err := s.query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list recent runs: %w", err)
@@ -473,7 +480,7 @@ func (s *Store) RecentRuns(ctx context.Context, jobName string) ([]Run, error) {
 func (s *Store) ActiveRuns(ctx context.Context) ([]Run, error) {
 	rows, err := s.query(ctx, `SELECT
 		id, job_name, job_revision, trigger_name, engine, status, attempt,
-		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname
+		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json, tool_version, tool_commit, tool_build_date, tool_edition, execution_mode, environment, hostname, instance_id
 		FROM runs WHERE status IN (?, ?) ORDER BY queued_at_ns DESC, id DESC`, StatusQueued, StatusRunning)
 	if err != nil {
 		return nil, fmt.Errorf("list active runs: %w", err)
@@ -493,6 +500,9 @@ func (s *Store) ActiveRuns(ctx context.Context) ([]Run, error) {
 func (s *Store) AppendToolEvent(ctx context.Context, event ToolEvent) error {
 	if event.Type == "" {
 		return errors.New("tool event type is required")
+	}
+	if event.InstanceID == "" {
+		event.InstanceID = s.instanceID
 	}
 	if event.OccurredAt.IsZero() {
 		event.OccurredAt = time.Now().UTC()
@@ -517,6 +527,9 @@ func (s *Store) AppendToolEvent(ctx context.Context, event ToolEvent) error {
 func (s *Store) RecordStartup(ctx context.Context, event ToolEvent) error {
 	if event.Type == "" {
 		event.Type = "startup"
+	}
+	if event.InstanceID == "" {
+		event.InstanceID = s.instanceID
 	}
 	if event.OccurredAt.IsZero() {
 		event.OccurredAt = time.Now().UTC()
@@ -561,11 +574,11 @@ func appendToolEventTx(ctx context.Context, tx *sql.Tx, dialect Dialect, event T
 	}
 	_, err := tx.ExecContext(ctx, rebind(dialect, `INSERT INTO tool_events
 		(type, occurred_at_ns, tool_version, tool_commit, tool_build_date, tool_edition, previous_version,
-		 execution_mode, environment, hostname, payload_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		 execution_mode, environment, hostname, instance_id, payload_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		event.Type, event.OccurredAt.UTC().UnixNano(), event.ToolVersion, event.ToolCommit,
 		event.ToolBuildDate, event.ToolEdition, event.PreviousVersion, event.ExecutionMode, event.Environment,
-		event.Hostname, event.PayloadJSON)
+		event.Hostname, event.InstanceID, event.PayloadJSON)
 	if err != nil {
 		return fmt.Errorf("append tool event: %w", err)
 	}
@@ -577,7 +590,7 @@ func (s *Store) ListToolEvents(ctx context.Context, eventType string, limit int)
 		limit = 100
 	}
 	query := `SELECT id, type, occurred_at_ns, tool_version, tool_commit, tool_build_date, tool_edition,
-		previous_version, execution_mode, environment, hostname, payload_json
+		previous_version, execution_mode, environment, hostname, instance_id, payload_json
 		FROM tool_events`
 	var args []any
 	if eventType != "" {
@@ -597,7 +610,7 @@ func (s *Store) ListToolEvents(ctx context.Context, eventType string, limit int)
 		var occurredAt int64
 		if err := rows.Scan(&event.ID, &event.Type, &occurredAt, &event.ToolVersion,
 			&event.ToolCommit, &event.ToolBuildDate, &event.ToolEdition, &event.PreviousVersion,
-			&event.ExecutionMode, &event.Environment, &event.Hostname, &event.PayloadJSON); err != nil {
+			&event.ExecutionMode, &event.Environment, &event.Hostname, &event.InstanceID, &event.PayloadJSON); err != nil {
 			return nil, fmt.Errorf("scan tool event: %w", err)
 		}
 		event.OccurredAt = time.Unix(0, occurredAt).UTC()
@@ -623,7 +636,7 @@ func (s *Store) Events(ctx context.Context, runID string, limit int) ([]Event, e
 	if limit <= 0 {
 		limit = 1000
 	}
-	rows, err := s.query(ctx, `SELECT id, run_id, sequence, type, actor, occurred_at_ns, payload_json
+	rows, err := s.query(ctx, `SELECT id, run_id, sequence, type, actor, occurred_at_ns, instance_id, payload_json
 		FROM run_events WHERE run_id = ? ORDER BY sequence LIMIT ?`, runID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list run events: %w", err)
@@ -633,7 +646,63 @@ func (s *Store) Events(ctx context.Context, runID string, limit int) ([]Event, e
 	for rows.Next() {
 		var event Event
 		var occurredAt int64
-		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.PayloadJSON); err != nil {
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.InstanceID, &event.PayloadJSON); err != nil {
+			return nil, fmt.Errorf("scan run event: %w", err)
+		}
+		event.OccurredAt = time.Unix(0, occurredAt).UTC()
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+type EventFilter struct {
+	RunID string
+	Since time.Time
+	Until time.Time
+	Types []string
+	Limit int
+}
+
+func (s *Store) EventsFiltered(ctx context.Context, filter EventFilter) ([]Event, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 1000
+	}
+	query := `SELECT id, run_id, sequence, type, actor, occurred_at_ns, instance_id, payload_json
+		FROM run_events WHERE 1 = 1`
+	var args []any
+	if filter.RunID != "" {
+		query += " AND run_id = ?"
+		args = append(args, filter.RunID)
+	}
+	if !filter.Since.IsZero() {
+		query += " AND occurred_at_ns >= ?"
+		args = append(args, filter.Since.UTC().UnixNano())
+	}
+	if !filter.Until.IsZero() {
+		query += " AND occurred_at_ns <= ?"
+		args = append(args, filter.Until.UTC().UnixNano())
+	}
+	if len(filter.Types) > 0 {
+		placeholders := make([]string, len(filter.Types))
+		for i, eventType := range filter.Types {
+			placeholders[i] = "?"
+			args = append(args, eventType)
+		}
+		query += " AND type IN (" + strings.Join(placeholders, ", ") + ")"
+	}
+	query += " ORDER BY occurred_at_ns, sequence, id LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list filtered events: %w", err)
+	}
+	defer rows.Close()
+	var events []Event
+	for rows.Next() {
+		var event Event
+		var occurredAt int64
+		if err := rows.Scan(&event.ID, &event.RunID, &event.Sequence, &event.Type, &event.Actor, &occurredAt, &event.InstanceID, &event.PayloadJSON); err != nil {
 			return nil, fmt.Errorf("scan run event: %w", err)
 		}
 		event.OccurredAt = time.Unix(0, occurredAt).UTC()
@@ -649,8 +718,8 @@ func (s *Store) CreateTask(ctx context.Context, task Task) error {
 	if task.TaskSeq < 1 {
 		return errors.New("task sequence must be positive")
 	}
-	if task.Kind == "" {
-		task.Kind = "phase"
+	if task.Phase == "" {
+		task.Phase = "phase"
 	}
 	if task.Name == "" {
 		task.Name = task.TaskID
@@ -674,16 +743,16 @@ func (s *Store) CreateTask(ctx context.Context, task Task) error {
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, rebind(s.dialect, `INSERT INTO run_tasks
-		(run_id, task_id, task_seq, kind, name, status, attempt, depends_on_json, queued_at_ns,
+		(run_id, task_id, task_seq, phase, name, status, attempt, depends_on_json, queued_at_ns,
 		 metrics_json, created_at_ns, updated_at_ns)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		task.RunID, task.TaskID, task.TaskSeq, task.Kind, task.Name, StatusQueued,
+		task.RunID, task.TaskID, task.TaskSeq, task.Phase, task.Name, StatusQueued,
 		task.Attempt, task.DependsOnJSON, task.QueuedAt.UTC().UnixNano(), task.MetricsJSON,
 		now.UnixNano(), now.UnixNano())
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)
 	}
-	payload, err := encodePayload(map[string]any{"task_id": task.TaskID, "task_seq": task.TaskSeq, "kind": task.Kind})
+	payload, err := encodePayload(map[string]any{"task_id": task.TaskID, "task_seq": task.TaskSeq, "phase": task.Phase})
 	if err != nil {
 		return err
 	}
@@ -774,7 +843,7 @@ func (s *Store) FinishTask(ctx context.Context, runID, taskID, status, category,
 
 func (s *Store) TasksForRun(ctx context.Context, runID string) ([]Task, error) {
 	rows, err := s.query(ctx, `SELECT
-		id, run_id, task_id, task_seq, kind, name, status, attempt, depends_on_json,
+		id, run_id, task_id, task_seq, phase, name, status, attempt, depends_on_json,
 		queued_at_ns, started_at_ns, finished_at_ns, error_category, error_message, metrics_json
 		FROM run_tasks WHERE run_id = ? ORDER BY task_seq, id`, runID)
 	if err != nil {
@@ -787,7 +856,7 @@ func (s *Store) TasksForRun(ctx context.Context, runID string) ([]Task, error) {
 		var queuedAt int64
 		var startedAt, finishedAt sql.NullInt64
 		if err := rows.Scan(
-			&task.ID, &task.RunID, &task.TaskID, &task.TaskSeq, &task.Kind, &task.Name,
+			&task.ID, &task.RunID, &task.TaskID, &task.TaskSeq, &task.Phase, &task.Name,
 			&task.Status, &task.Attempt, &task.DependsOnJSON, &queuedAt, &startedAt, &finishedAt,
 			&task.ErrorCategory, &task.ErrorMessage, &task.MetricsJSON,
 		); err != nil {
@@ -918,7 +987,7 @@ func (s *Store) RecentArtifacts(ctx context.Context, jobName, databaseName, runI
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
-	query += " ORDER BY a.created_at_ns DESC, a.id DESC LIMIT 20"
+	query += fmt.Sprintf(" ORDER BY a.created_at_ns DESC, a.id DESC LIMIT %d", 0xA)
 	rows, err := s.query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list recent artifacts: %w", err)
@@ -953,6 +1022,164 @@ func scanArtifact(row scanner) (Artifact, error) {
 	}
 	artifact.CreatedAt = time.Unix(0, createdAt).UTC()
 	return artifact, nil
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanRun(row scanner) (Run, error) {
+	var run Run
+	var queuedAt int64
+	var startedAt, finishedAt sql.NullInt64
+	if err := row.Scan(
+		&run.ID, &run.JobName, &run.JobRevision, &run.Trigger, &run.Engine, &run.Status, &run.Attempt,
+		&queuedAt, &startedAt, &finishedAt, &run.ErrorCategory, &run.ErrorMessage, &run.MetricsJSON,
+		&run.ToolVersion, &run.ToolCommit, &run.ToolBuildDate, &run.ToolEdition,
+		&run.ExecutionMode, &run.Environment, &run.Hostname, &run.InstanceID,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Run{}, err
+		}
+		return Run{}, fmt.Errorf("scan run: %w", err)
+	}
+	run.QueuedAt = time.Unix(0, queuedAt).UTC()
+	if startedAt.Valid {
+		run.StartedAt = time.Unix(0, startedAt.Int64).UTC()
+	}
+	if finishedAt.Valid {
+		run.FinishedAt = time.Unix(0, finishedAt.Int64).UTC()
+	}
+	return run, nil
+}
+
+func terminalStatus(status string) bool {
+	switch status {
+	case StatusSucceeded, StatusFailed, StatusSkipped, StatusCancelled, StatusTimedOut, StatusInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
+func encodePayload(payload map[string]any) (string, error) {
+	if len(payload) == 0 {
+		return "{}", nil
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+type NotificationEvent struct {
+	Key        string
+	RunID      string
+	Type       string
+	Severity   string
+	JobName    string
+	Engine     string
+	Status     string
+	TaskID     string
+	TaskSeq    int
+	TaskKind   string
+	TaskName   string
+	Payload    map[string]any
+	OccurredAt time.Time
+}
+
+type NotificationDestination struct {
+	Channel    string
+	Key        string
+	DedupeKey  string
+	Suppressed bool
+	Reason     string
+	Digest     bool
+}
+
+type Notification struct {
+	ID             int64
+	EventID        int64
+	EventKey       string
+	RunID          string
+	OccurredAt     time.Time
+	Type           string
+	Severity       string
+	JobName        string
+	Engine         string
+	Status         string
+	TaskID         string
+	TaskSeq        int
+	TaskKind       string
+	TaskName       string
+	PayloadJSON    string
+	Channel        string
+	DestinationKey string
+	DedupeKey      string
+	AttemptCount   int
+	NextAttemptAt  time.Time
+	LastError      string
+	DeliveryStatus string
+}
+
+type NotificationAttemptRecord struct {
+	Attempt      int
+	Status       string
+	ErrorMessage string
+	DurationMS   int64
+	OccurredAt   time.Time
+}
+
+type NotificationHistoryEntry struct {
+	Notification
+	Attempts []NotificationAttemptRecord
+	Decision string
+	Reason   string
+}
+
+type NotificationHistoryFilter struct {
+	Limit          int
+	Decision       string
+	Reason         string
+	Channel        string
+	JobName        string
+	EventType      string
+	DeliveryStatus string
+}
+
+type DigestBatch struct {
+	Channel        string
+	DestinationKey string
+	NextDigestAt   time.Time
+	Oldest         time.Time
+	Count          int
+}
+
+type digestItem struct {
+	id          int64
+	jobName     string
+	eventType   string
+	status      string
+	taskName    string
+	payloadJSON string
+	occurredAt  time.Time
+}
+
+type DigestState struct {
+	NextDigestAt time.Time
+	LastDigestAt time.Time
+	LastSentAt   time.Time
+}
+
+type DigestEvent struct {
+	JobName     string
+	EventType   string
+	Severity    string
+	Status      string
+	TaskName    string
+	PayloadJSON string
+	OccurredAt  time.Time
 }
 
 func (s *Store) EnqueueNotification(ctx context.Context, event NotificationEvent, destinations []NotificationDestination) error {
@@ -1778,53 +2005,4 @@ func (s *Store) recoverStaleNotifications(ctx context.Context, staleBefore time.
 		return 0, fmt.Errorf("commit stale notification recovery: %w", err)
 	}
 	return len(stale), nil
-}
-
-type scanner interface {
-	Scan(dest ...any) error
-}
-
-func scanRun(row scanner) (Run, error) {
-	var run Run
-	var queuedAt int64
-	var startedAt, finishedAt sql.NullInt64
-	if err := row.Scan(
-		&run.ID, &run.JobName, &run.JobRevision, &run.Trigger, &run.Engine, &run.Status, &run.Attempt,
-		&queuedAt, &startedAt, &finishedAt, &run.ErrorCategory, &run.ErrorMessage, &run.MetricsJSON,
-		&run.ToolVersion, &run.ToolCommit, &run.ToolBuildDate, &run.ToolEdition,
-		&run.ExecutionMode, &run.Environment, &run.Hostname,
-	); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Run{}, err
-		}
-		return Run{}, fmt.Errorf("scan run: %w", err)
-	}
-	run.QueuedAt = time.Unix(0, queuedAt).UTC()
-	if startedAt.Valid {
-		run.StartedAt = time.Unix(0, startedAt.Int64).UTC()
-	}
-	if finishedAt.Valid {
-		run.FinishedAt = time.Unix(0, finishedAt.Int64).UTC()
-	}
-	return run, nil
-}
-
-func terminalStatus(status string) bool {
-	switch status {
-	case StatusSucceeded, StatusFailed, StatusSkipped, StatusCancelled, StatusTimedOut, StatusInterrupted:
-		return true
-	default:
-		return false
-	}
-}
-
-func encodePayload(payload map[string]any) (string, error) {
-	if len(payload) == 0 {
-		return "{}", nil
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
 }

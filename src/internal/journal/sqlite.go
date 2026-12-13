@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -30,7 +31,7 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	if version > 4 {
 		return fmt.Errorf("execution schema version %d is newer than supported version 4", version)
 	}
-	if version == 4 {
+	if version == 1 {
 		return nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -38,21 +39,7 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("begin execution schema migration: %w", err)
 	}
 	defer tx.Rollback()
-	statements := []string{}
-	if version == 0 {
-		statements = schemaStatements(false)
-	} else {
-		if version == 1 {
-			statements = append(statements, notificationDecisionSchema(false))
-		}
-		if version <= 2 {
-			statements = append(statements, notificationDigestSchema(false), notificationDigestStateSchema(false))
-		}
-		if version == 3 {
-			statements = append(statements, "ALTER TABLE notification_digest_state ADD COLUMN last_sent_at_ns BIGINT")
-		}
-	}
-	statements = append(statements, "PRAGMA user_version = 4")
+	statements := append(schemaStatements(false), "PRAGMA user_version = 1")
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate execution schema: %w", err)
@@ -60,6 +47,22 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit execution schema migration: %w", err)
+	}
+	return nil
+}
+
+func ensureInstanceColumns(ctx context.Context, db *sql.DB) error {
+	for _, statement := range []string{
+		`ALTER TABLE runs ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE run_events ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tool_events ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			if strings.Contains(err.Error(), "duplicate column name") {
+				continue
+			}
+			return fmt.Errorf("add instance_id column: %w", err)
+		}
 	}
 	return nil
 }
@@ -146,12 +149,83 @@ func notificationDigestStateSchema(postgres bool) string {
 	)`
 }
 
-func schemaStatements(postgres bool) []string {
+func notificationSchemaStatements(postgres bool) []string {
 	identity := "INTEGER PRIMARY KEY AUTOINCREMENT"
 	if postgres {
 		identity = "BIGSERIAL PRIMARY KEY"
 	}
 	return []string{
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS notification_events (
+			id %s,
+			event_key TEXT NOT NULL UNIQUE,
+			run_id TEXT,
+			event_type TEXT NOT NULL,
+			severity TEXT NOT NULL DEFAULT 'info',
+			job_name TEXT NOT NULL DEFAULT '',
+			engine TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT '',
+			task_id TEXT NOT NULL DEFAULT '',
+			task_seq INTEGER NOT NULL DEFAULT 0,
+			task_kind TEXT NOT NULL DEFAULT '',
+			task_name TEXT NOT NULL DEFAULT '',
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			occurred_at_ns BIGINT NOT NULL,
+			created_at_ns BIGINT NOT NULL
+		)`, identity),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS notification_outbox (
+			id %s,
+			event_id BIGINT NOT NULL REFERENCES notification_events (id) ON DELETE CASCADE,
+			channel TEXT NOT NULL,
+			destination_key TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'dead')),
+			attempt_count INTEGER NOT NULL DEFAULT 0,
+			next_attempt_at_ns BIGINT NOT NULL,
+			dedupe_key TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at_ns BIGINT NOT NULL,
+			sent_at_ns BIGINT,
+			UNIQUE (event_id, channel, destination_key, dedupe_key)
+		)`, identity),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS notification_attempts (
+			id %s,
+			outbox_id BIGINT NOT NULL REFERENCES notification_outbox (id) ON DELETE CASCADE,
+			attempt INTEGER NOT NULL,
+			status TEXT NOT NULL,
+			error_message TEXT NOT NULL DEFAULT '',
+			duration_ms BIGINT NOT NULL DEFAULT 0,
+			occurred_at_ns BIGINT NOT NULL
+		)`, identity),
+		`CREATE INDEX IF NOT EXISTS notification_outbox_due_idx ON notification_outbox (status, next_attempt_at_ns)`,
+		`CREATE INDEX IF NOT EXISTS notification_attempts_outbox_idx ON notification_attempts (outbox_id, attempt)`,
+		notificationDecisionSchema(postgres),
+		notificationDigestSchema(postgres),
+		notificationDigestStateSchema(postgres),
+		`CREATE INDEX IF NOT EXISTS notification_decisions_event_idx ON notification_decisions (event_id)`,
+		`CREATE INDEX IF NOT EXISTS notification_digest_pending_idx ON notification_digest_items (channel, destination_key, digest_event_id, created_at_ns)`,
+	}
+}
+
+func ensureNotificationTables(ctx context.Context, db *sql.DB) error {
+	statements := notificationSchemaStatements(false)
+	for _, statement := range statements {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("ensure notification tables: %w", err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, "ALTER TABLE notification_digest_state ADD COLUMN last_sent_at_ns BIGINT"); err != nil {
+		if !strings.Contains(err.Error(), "duplicate column") {
+			return fmt.Errorf("ensure notification digest state: %w", err)
+		}
+	}
+	return nil
+}
+
+func schemaStatements(postgres bool) []string {
+	identity := "INTEGER PRIMARY KEY AUTOINCREMENT"
+	if postgres {
+		identity = "BIGSERIAL PRIMARY KEY"
+	}
+	statements := []string{
 		`CREATE TABLE runs (
 			id TEXT PRIMARY KEY,
 			job_name TEXT NOT NULL,
@@ -173,6 +247,7 @@ func schemaStatements(postgres bool) []string {
 			execution_mode TEXT NOT NULL DEFAULT '',
 			environment TEXT NOT NULL DEFAULT '',
 			hostname TEXT NOT NULL DEFAULT '',
+			instance_id TEXT NOT NULL DEFAULT '',
 			created_at_ns BIGINT NOT NULL,
 			updated_at_ns BIGINT NOT NULL
 		)`,
@@ -185,6 +260,7 @@ func schemaStatements(postgres bool) []string {
 			type TEXT NOT NULL,
 			actor TEXT NOT NULL DEFAULT '',
 			occurred_at_ns BIGINT NOT NULL,
+			instance_id TEXT NOT NULL DEFAULT '',
 			payload_json TEXT NOT NULL DEFAULT '{}',
 			UNIQUE (run_id, sequence)
 		)`, identity),
@@ -193,7 +269,7 @@ func schemaStatements(postgres bool) []string {
 			run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
 			task_id TEXT NOT NULL,
 			task_seq INTEGER NOT NULL,
-			kind TEXT NOT NULL DEFAULT 'phase',
+			phase TEXT NOT NULL DEFAULT 'phase',
 			name TEXT NOT NULL DEFAULT '',
 			status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'skipped', 'cancelled', 'timed_out', 'interrupted')),
 			attempt INTEGER NOT NULL DEFAULT 1,
@@ -221,6 +297,7 @@ func schemaStatements(postgres bool) []string {
 			execution_mode TEXT NOT NULL DEFAULT '',
 			environment TEXT NOT NULL DEFAULT '',
 			hostname TEXT NOT NULL DEFAULT '',
+			instance_id TEXT NOT NULL DEFAULT '',
 			payload_json TEXT NOT NULL DEFAULT '{}'
 		)`, identity),
 		fmt.Sprintf(`CREATE TABLE run_artifacts (
@@ -258,53 +335,7 @@ func schemaStatements(postgres bool) []string {
 			UNIQUE (run_id, storage_key, artifact_path)
 		)`, identity),
 		`CREATE INDEX run_artifacts_run_idx ON run_artifacts (run_id, created_at_ns DESC)`,
-		fmt.Sprintf(`CREATE TABLE notification_events (
-			id %s,
-			event_key TEXT NOT NULL UNIQUE,
-			run_id TEXT,
-			event_type TEXT NOT NULL,
-			severity TEXT NOT NULL DEFAULT 'info',
-			job_name TEXT NOT NULL DEFAULT '',
-			engine TEXT NOT NULL DEFAULT '',
-			status TEXT NOT NULL DEFAULT '',
-			task_id TEXT NOT NULL DEFAULT '',
-			task_seq INTEGER NOT NULL DEFAULT 0,
-			task_kind TEXT NOT NULL DEFAULT '',
-			task_name TEXT NOT NULL DEFAULT '',
-			payload_json TEXT NOT NULL DEFAULT '{}',
-			occurred_at_ns BIGINT NOT NULL,
-			created_at_ns BIGINT NOT NULL
-		)`, identity),
-		fmt.Sprintf(`CREATE TABLE notification_outbox (
-			id %s,
-			event_id BIGINT NOT NULL REFERENCES notification_events (id) ON DELETE CASCADE,
-			channel TEXT NOT NULL,
-			destination_key TEXT NOT NULL DEFAULT '',
-			status TEXT NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'dead')),
-			attempt_count INTEGER NOT NULL DEFAULT 0,
-			next_attempt_at_ns BIGINT NOT NULL,
-			dedupe_key TEXT NOT NULL DEFAULT '',
-			last_error TEXT NOT NULL DEFAULT '',
-			created_at_ns BIGINT NOT NULL,
-			sent_at_ns BIGINT,
-			UNIQUE (event_id, channel, destination_key, dedupe_key)
-		)`, identity),
-		fmt.Sprintf(`CREATE TABLE notification_attempts (
-			id %s,
-			outbox_id BIGINT NOT NULL REFERENCES notification_outbox (id) ON DELETE CASCADE,
-			attempt INTEGER NOT NULL,
-			status TEXT NOT NULL,
-			error_message TEXT NOT NULL DEFAULT '',
-			duration_ms BIGINT NOT NULL DEFAULT 0,
-			occurred_at_ns BIGINT NOT NULL
-		)`, identity),
-		`CREATE INDEX notification_outbox_due_idx ON notification_outbox (status, next_attempt_at_ns)`,
-		`CREATE INDEX notification_attempts_outbox_idx ON notification_attempts (outbox_id, attempt)`,
-		notificationDecisionSchema(postgres),
-		notificationDigestSchema(postgres),
-		notificationDigestStateSchema(postgres),
-		`CREATE INDEX notification_decisions_event_idx ON notification_decisions (event_id)`,
-		`CREATE INDEX notification_digest_pending_idx ON notification_digest_items (channel, destination_key, digest_event_id, created_at_ns)`,
 		`CREATE INDEX tool_events_type_time_idx ON tool_events (type, occurred_at_ns DESC)`,
 	}
+	return append(statements, notificationSchemaStatements(postgres)...)
 }

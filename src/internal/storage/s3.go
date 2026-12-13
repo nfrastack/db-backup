@@ -47,8 +47,11 @@ type s3Storage struct {
 	region   string
 	keyID    string
 	keySec   string
+	keyTok   string
+	keyExp   time.Time
 	role     string
 	client   *http.Client
+	mu       sync.Mutex
 }
 
 type s3ListResult struct {
@@ -447,20 +450,26 @@ func (s *s3Storage) createMultipartUpload(ctx context.Context, key string) (stri
 	return "", fmt.Errorf("s3: multipart create %s: failed after retries", dst)
 }
 
-func (s *s3Storage) creds() (string, string, error) {
-	if s.keyID != "" {
-		return s.keyID, s.keySec, nil
+func (s *s3Storage) creds() (string, string, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keyID != "" && (s.keyTok == "" || nowFunc().Before(s.keyExp.Add(-5*time.Minute))) {
+		return s.keyID, s.keySec, s.keyTok, nil
 	}
 	if s.role == "" {
-		return "", "", fmt.Errorf("s3: no credentials (set storage.key_id/key_secret or attach an instance role)")
+		return "", "", "", fmt.Errorf("s3: no credentials (set storage.key_id/key_secret or attach an instance role)")
 	}
 	role := s.role
 	s.role = ""
 	if _, err := s.imdsRole(); err != nil {
-		return "", "", err
+		if s.keyID != "" && nowFunc().Before(s.keyExp) {
+			s.role = role
+			return s.keyID, s.keySec, s.keyTok, nil
+		}
+		return "", "", "", err
 	}
 	s.role = role
-	return s.keyID, s.keySec, nil
+	return s.keyID, s.keySec, s.keyTok, nil
 }
 
 func (s *s3Storage) do(ctx context.Context, method, rawURL string, body io.Reader, bodyLen int64, payloadHash string) (*http.Response, error) {
@@ -565,6 +574,7 @@ func (s *s3Storage) imdsRole() (string, error) {
 		AccessKeyID     string `json:"AccessKeyId"`
 		SecretAccessKey string `json:"SecretAccessKey"`
 		Token           string `json:"Token"`
+		Expiration      string `json:"Expiration"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&creds); err != nil {
 		return "", err
@@ -574,6 +584,12 @@ func (s *s3Storage) imdsRole() (string, error) {
 	}
 	s.keyID = creds.AccessKeyID
 	s.keySec = creds.SecretAccessKey
+	s.keyTok = creds.Token
+	if exp, err := time.Parse(time.RFC3339, creds.Expiration); err == nil {
+		s.keyExp = exp
+	} else {
+		s.keyExp = nowFunc().Add(15 * time.Minute)
+	}
 	return role, nil
 }
 func init() {
@@ -713,7 +729,7 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(h[:])
 }
 func (s *s3Storage) sign(req *http.Request, payloadHash string) error {
-	accessKey, secretKey, err := s.creds()
+	accessKey, secretKey, sessionToken, err := s.creds()
 	if err != nil {
 		return err
 	}
@@ -733,6 +749,11 @@ func (s *s3Storage) sign(req *http.Request, payloadHash string) error {
 	canonicalHeaders := "host:" + host + "\n" +
 		"x-amz-content-sha256:" + payloadHash + "\n" +
 		"x-amz-date:" + amzDate + "\n"
+	if sessionToken != "" {
+		req.Header.Set("X-Amz-Security-Token", sessionToken)
+		signedHeaders += ";x-amz-security-token"
+		canonicalHeaders += "x-amz-security-token:" + sessionToken + "\n"
+	}
 
 	canonicalRequest := req.Method + "\n" +
 		req.URL.EscapedPath() + "\n" +

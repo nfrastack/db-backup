@@ -203,6 +203,7 @@ func recordJournalVersionCheck(current string, resp *stats.VersionResponse, err 
 		Type: "version_check", ToolVersion: current, ToolCommit: versionPkg.Commit,
 		ToolBuildDate: versionPkg.BuildDate, ToolEdition: license.Edition(),
 		ExecutionMode: globalExecutionMode, Environment: environment, Hostname: hostname,
+		InstanceID:  store.InstanceID(),
 		PayloadJSON: string(data),
 	}
 	if err := store.AppendToolEvent(context.Background(), event); err != nil {

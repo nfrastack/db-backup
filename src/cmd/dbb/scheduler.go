@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -43,6 +44,7 @@ func cmdScheduler(args []string) int {
 		log.Error("scheduler", fmt.Sprintf("config: %v", err))
 		return 1
 	}
+	applyDerivedJournalRetention(cfg)
 
 	if *concurrency > 0 {
 		cfg.Concurrency = *concurrency
@@ -84,34 +86,41 @@ func cmdScheduler(args []string) int {
 
 	journalStore, err := journal.OpenConfig(globalJournalConfig)
 	if err != nil {
-		log.Error("scheduler", "execution journal open failed", "error", err.Error())
-		return 1
+		if errors.Is(err, journal.ErrJournalDisabled) {
+			log.Warn("scheduler", "execution journal disabled, continuing without run history")
+			journalStore = nil
+		} else {
+			log.Error("scheduler", "execution journal open failed", "error", err.Error())
+			return 1
+		}
 	}
-	defer journalStore.Close()
+	if journalStore != nil {
+		defer journalStore.Close()
 
-	if !*once {
-		profiles := make([]*config.NotificationConfig, 0, len(cfg.Jobs))
-		for _, job := range cfg.Jobs {
-			if job.NotificationCfg != nil {
-				profiles = append(profiles, job.NotificationCfg)
+		if !*once {
+			profiles := make([]*config.NotificationConfig, 0, len(cfg.Jobs))
+			for _, job := range cfg.Jobs {
+				if job.NotificationCfg != nil {
+					profiles = append(profiles, job.NotificationCfg)
+				}
 			}
-		}
-		if err := notification.InitializeDigestDestinations(ctx, globalJournalConfig, profiles); err != nil {
-			log.Warn("scheduler", "notification digest initialization failed", "error", err.Error())
-		}
-		workerDone := make(chan struct{})
-		go func() {
-			defer close(workerDone)
-			notification.Run(ctx, globalJournalConfig, notificationProfileResolver(cfg), 30*time.Second, notificationDestinationResolver(cfg))
-		}()
-		defer func() {
-			cancel()
-			select {
-			case <-workerDone:
-			case <-time.After(15 * time.Second):
-				log.Warn("scheduler", "notification worker did not stop before timeout")
+			if err := notification.InitializeDigestDestinations(ctx, globalJournalConfig, profiles); err != nil {
+				log.Warn("scheduler", "notification digest initialization failed", "error", err.Error())
 			}
-		}()
+			workerDone := make(chan struct{})
+			go func() {
+				defer close(workerDone)
+				notification.Run(ctx, globalJournalConfig, notificationProfileResolver(cfg), 30*time.Second, notificationDestinationResolver(cfg))
+			}()
+			defer func() {
+				cancel()
+				select {
+				case <-workerDone:
+				case <-time.After(15 * time.Second):
+					log.Warn("scheduler", "notification worker did not stop before timeout")
+				}
+			}()
+		}
 	}
 
 	run := func(job config.JobConfig) error {
@@ -134,12 +143,12 @@ func cmdScheduler(args []string) int {
 		environment = "systemd"
 	}
 	hostname, _ := os.Hostname()
-	invocation := journal.Invocation{ExecutionMode: mode, Environment: environment, Hostname: hostname}
+	invocation := journal.Invocation{ExecutionMode: mode, Environment: environment, Hostname: hostname, InstanceID: journalStore.InstanceID()}
 	sch.SetInvocation(invocation)
 	toolEvent := journal.ToolEvent{
 		Type: "startup", ToolVersion: versionPkg.Version, ToolCommit: versionPkg.Commit,
 		ToolBuildDate: versionPkg.BuildDate, ToolEdition: license.Edition(), ExecutionMode: invocation.ExecutionMode,
-		Environment: invocation.Environment, Hostname: invocation.Hostname,
+		Environment: invocation.Environment, Hostname: invocation.Hostname, InstanceID: invocation.InstanceID,
 	}
 	if err := journalStore.RecordStartup(context.Background(), toolEvent); err != nil {
 		log.Warn("scheduler", "execution journal startup event failed", "error", err.Error())

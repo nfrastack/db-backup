@@ -109,6 +109,33 @@ version:
 		echo "git:        $$(git describe --tags --exact-match 2>/dev/null || git describe --always --dirty 2>/dev/null || echo dev)"; \
 	fi
 
+go-version-check:
+	@want="$(V)"; \
+	if [ -z "$$want" ]; then want=$$(grep -o '^go [0-9.]*' $(SRC_DIR)/go.mod | awk '{print $$2}'); fi; \
+	[ -n "$$want" ] || { echo "error: cannot determine wanted Go version (set V=x.y.z or fix $(SRC_DIR)/go.mod)"; exit 1; }; \
+	fail=0; \
+	got=$$(grep -o '^go [0-9.]*' $(SRC_DIR)/go.mod | awk '{print $$2}'); \
+	[ "$$got" = "$$want" ] || { echo "mismatch: $(SRC_DIR)/go.mod go=$$got, want $$want"; fail=1; }; \
+	got=$$(grep -o 'goVersion = "[^"]*"' flake.nix | cut -d'"' -f2); \
+	[ "$$got" = "$$want" ] || { echo "mismatch: flake.nix goVersion=$$got, want $$want"; fail=1; }; \
+	for f in .github/workflows/branch-build.yml .github/workflows/release.yml; do \
+		[ -f "$$f" ] || continue; \
+		got=$$(grep -o "GO_VERSION: '[^']*'" "$$f" | head -1 | cut -d"'" -f2); \
+		[ -z "$$got" ] || [ "$$got" = "$$want" ] || { echo "mismatch: $$f GO_VERSION=$$got, want $$want"; fail=1; }; \
+	done; \
+	if [ -f container/Containerfile ]; then \
+		got=$$(grep -o 'GOLANG_VERSION="[^"]*"' container/Containerfile | cut -d'"' -f2); \
+		[ "$$got" = "$$want" ] || { echo "mismatch: container/Containerfile GOLANG_VERSION=$$got, want $$want"; fail=1; }; \
+	fi; \
+	if [ "$$fail" != "0" ]; then echo "error: Go version pins disagree - run 'make go-version V=<x.y.z>'"; exit 1; fi; \
+	echo "pins agree on $$want - verifying hash against go.dev..."; \
+	have=$$(grep -o 'goOverrideHash = "[^"]*"' flake.nix | cut -d'"' -f2); \
+	case "$$have" in "sha256-"*) :;; *) echo "mismatch: flake.nix goOverrideHash missing or malformed"; exit 1;; esac; \
+	want_hash=$$(nix store prefetch-file --json "https://go.dev/dl/go$$want.src.tar.gz" 2>/dev/null | grep -o '"hash": *"[^"]*"' | cut -d'"' -f4); \
+	[ -n "$$want_hash" ] || { echo "error: could not prefetch go$$want tarball to verify hash (network?)"; exit 1; }; \
+	if [ "$$have" != "$$want_hash" ]; then echo "mismatch: flake.nix goOverrideHash does not match go.dev tarball for $$want"; echo "  flake: $$have"; echo "  go.dev: $$want_hash"; exit 1; fi; \
+	echo "go $$want verified: pins agree, hash matches go.dev"
+
 go-version:
 	@if [ -n "$(V)" ]; then \
 		echo "$(V)" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$$' || { echo "error: V must be full X.Y.Z (got '$(V)')"; exit 1; }; \
@@ -124,13 +151,14 @@ go-version:
 		(cd $(SRC_DIR) && $(GO) mod edit -go=$(V)); \
 		echo "go $(V): go.mod + flake + gha + container"; \
 		HASH=$$(nix store prefetch-file --json "https://go.dev/dl/go$(V).src.tar.gz" 2>/dev/null | grep -o '"hash": *"[^"]*"' | cut -d'"' -f4); \
-		if [ -n "$$HASH" ]; then \
+		if [ -z "$$HASH" ]; then \
+			echo "error: auto-prefetch failed - refusing to leave flake.nix with a stale goOverrideHash (direnv would break). Fix network/access and re-run, or set it manually:"; \
+			echo "  nix store prefetch-file --json https://go.dev/dl/go$(V).src.tar.gz"; \
+			exit 1; \
+		fi; \
 			sed -i "s|goOverrideHash = \"[^\"]*\"|goOverrideHash = \"$$HASH\"|" flake.nix; \
 			echo "goOverrideHash auto-set to $$HASH"; \
-		else \
-			echo "WARN: auto-prefetch failed - update goOverrideHash in flake.nix manually:"; \
-			echo "  nix store prefetch-file --json https://go.dev/dl/go$(V).src.tar.gz"; \
-		fi; \
+		$(MAKE) -f $(CURDIR)/Makefile --no-print-directory go-version-check V=$(V); \
 	else \
 		echo "go.mod:     $$(grep -o '^go [0-9.]*' $(SRC_DIR)/go.mod)"; \
 		echo "flake:      $$(grep -o 'goVersion = "[^"]*"' flake.nix)"; \
@@ -155,4 +183,5 @@ help:
 	@echo "make container-build-test Build container for testing"
 	@echo "make version [V=x]        Show app version, or set it (flake.nix)"
 	@echo "make go-version [V=x]     Show Go version, or set it (go.mod + flake + gha + container)"
+	@echo "make go-version-check [V=x] Verify Go pins agree (flake hash checked against go.dev)"
 	@echo "make help                 Yer lookin' at it"
