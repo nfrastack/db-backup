@@ -32,6 +32,7 @@ var optionKeyCodes = map[string]string{
 	"notifications.provider.zulip":        "8",
 	"notifications.provider.uptimekuma":   "9",
 	"notifications.provider.apprise":      "a",
+	"notifications.provider.matrix":      "b",
 	"log.events":                          "e",
 	"log.progress":                        "p",
 	"log.json":                            "j",

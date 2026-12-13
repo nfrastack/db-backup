@@ -27,6 +27,7 @@ func init() {
 	core.SupporterDestinations = supporterDestinations
 	core.RegisterProvider("generic-http", genericHTTPProvider{})
 	core.RegisterProvider("gotify", gotifyProvider{})
+	core.RegisterProvider("matrix", matrixProvider{})
 	core.RegisterProvider("discord", discordProvider{})
 	core.RegisterProvider("mattermost", mattermostProvider{})
 	core.RegisterProvider("telegram", telegramProvider{})

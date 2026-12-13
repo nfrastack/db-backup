@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: © 2026 Nfrastack <code@nfrastack.com>
+//
+// SPDX-License-Identifier: LicenseRef-NSLv1
+//
+// This file is part of the Supported (Supporter) edition of db-backup and is
+// licensed under the Nfrastack Supporter License v1 (NSLv1).
+// It is excluded from the Community build. !community.
+
+//go:build !community
+
+package notification
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/nfrastack/db-backup/internal/config"
+	"github.com/nfrastack/db-backup/internal/journal"
+)
+
+type matrixConfig struct {
+	URL     string            `yaml:"url"`
+	Room    string            `yaml:"room"`
+	Token   string            `yaml:"token"`
+	TLS     *config.TLSConfig `yaml:"tls"`
+	Timeout string            `yaml:"timeout"`
+}
+
+type matrixProvider struct{}
+
+func (matrixProvider) Send(ctx context.Context, cfg map[string]any, item journal.Notification) error {
+	var decoded matrixConfig
+	if err := decodeDestination(cfg, &decoded); err != nil {
+		return err
+	}
+	baseURL, err := config.ResolveSecret(decoded.URL)
+	if err != nil {
+		return fmt.Errorf("resolve matrix homeserver url: %w", err)
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+		return errors.New("matrix homeserver url must be an https base url without user info")
+	}
+	room, err := config.ResolveSecret(decoded.Room)
+	if err != nil {
+		return fmt.Errorf("resolve matrix room: %w", err)
+	}
+	room = strings.TrimSpace(room)
+	if !strings.HasPrefix(room, "!") || !strings.Contains(room, ":") {
+		return errors.New("matrix room must be a room id like !abc:example.org")
+	}
+	token, err := config.ResolveSecret(decoded.Token)
+	if err != nil {
+		return fmt.Errorf("resolve matrix access token: %w", err)
+	}
+	if strings.TrimSpace(token) == "" {
+		return errors.New("matrix access token is required")
+	}
+	text, err := destinationText(cfg, item)
+	if err != nil {
+		return err
+	}
+	endpoint := strings.TrimRight(parsed.String(), "/") + "/_matrix/client/v3/rooms/" +
+		url.PathEscape(room) + "/send/m.room.message/" + url.PathEscape(item.EventKey)
+	query := url.Values{}
+	query.Set("access_token", token)
+	body, err := json.Marshal(map[string]string{"msgtype": "m.text", "body": text})
+	if err != nil {
+		return fmt.Errorf("marshal matrix message: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+"?"+query.Encode(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "db-backup-notification/1")
+	client, err := newHTTPClient(&httpDestinationConfig{TLS: decoded.TLS, Timeout: decoded.Timeout})
+	if err != nil {
+		return err
+	}
+	return performHTTPRequest(ctx, client, req)
+}
