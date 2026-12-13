@@ -1,14 +1,12 @@
-## dev
+## 5.2.0 2026-12-13 <code at nfrastack dot com>
 
-This minor release brings the execution journal, a locally stored database that records every backup job run (scheduled, run-once, and manual) along with tool version events and artifact metadata for operational visibility and historical reporting.  Each run now records its status, per phase tasks with structured error details, and checksummed artifact metadata, giving you the capability of seeing what ran, what failed, and what was produced without digging through log files.
-If you are only logging minimally to your console and file logs, and an error occurs, the detailed trace is tracked in the event of an error making troubleshooting and the support process smoother.
+This minor release brings post quantum encryption support, a few bugfixes relating to working with AWS roles when using the s3 output backend, but the majority of the effort revolves around the new execution journal, a locally stored database that records every backup job run (scheduled, run-once, and manual) along with events and artifact metadata for operational visibility and historical reporting.  Each run now records its status, per phase tasks with structured error details, and checksummed artifact metadata, giving you the capability of seeing what ran, what failed, and what was produced without digging through log files. If you are only logging minimally to your console and file logs, and an error occurs, the detailed trace is tracked in the event of an error making troubleshooting and the support process smoother.
 
-The community build keeps the latest 10 runs while supporters get the full picture with chronological
-event traces, windowed exports across any time range, digest summaries, and configurable capture and retention controls.
+The community build keeps the latest 10 runs while supporters get the full picture with chronological event traces, windowed exports across any time range, digest summaries, and configurable capture and retention controls.
 
-What allows this is the addition of structured task logs that correlate with session, run, and task identifiers, container options for controlling task logging, and a stable instance identity stamped on every run and event so history stays attributable when hostnames change or containers restart. The journal is enabled by default and can be switched off if for some reason you don't find this useful. Have a peek at the `dbb status` and `dbb journal` commands.
+What allows this is the addition of structured task logs that correlate with session, run, and task identifiers, container options for controlling task logging, and a stable instance identity stamped on every run and event so history stays attributable when hostnames change or containers restart. The journal is enabled by default and can be switched off if for some reason you don't find this useful. Have a peek at the `dbb status` and `dbb journal` commands. This is the start of a larger set of analysis and reporting features planned for upcoming releases.
 
-If this software is working for you, consider supporting it. Most of the feature set is free, any sort of support helps. I do not have a consistent day job and searching for new opportunities. If you have any lets talk! at hello@nfrastack.com
+If this software is working for you, consider supporting it. Most of the feature set is free, any sort of support helps. I do not have a consistent day job and searching for new opportunities. If you have any lets talk at hello@nfrastack.com - I have currently only had one supporter since the release of 5.0.0 in September! [Support the project](https://nfrastack.com/db-backup/buy).
 
   ## Breaking Changes and deprecations
     - Backups now fail when sidecar storage fails instead of succeeding without metadata. The journal still tracks this information.
@@ -19,11 +17,9 @@ If this software is working for you, consider supporting it. Most of the feature
     - add container task logging environment options
     - add structured run tasks with per database phase tracking and toggleable task event and progress logging
     - add post-quantum encryption age key support
-    - fix S3 instance role uploads sending the IMDS session token
-    - refresh S3 instance role credentials before they expire
     - add execution journal
       - add journal.capture (default warn) keeping warn-and-up lines in every run while buffering the full debug context per run
-      - add journal.retention (defaults to the longest retention.within) controlling how long sub-floor trace detail is kept
+      - add journal.retention (default to the longest retention.within) controlling how long sub floor tracing detail is kept
       - add journal.history_retention letting supporters age out whole runs
       - add journal export to text, json, and csv for runs, artifacts, and events, with windowed export across any time range plus failure and type filters
       - add journal digest with totals, per-job averages, and failure lists over any window or since a period
