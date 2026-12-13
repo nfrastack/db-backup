@@ -158,7 +158,7 @@ dbbackup_generate_configuration() {
         DEFAULT_FULL_AFTER DEFAULT_FULL_EVERY \
         DEFAULT_GCS_BUCKET DEFAULT_GCS_KEY DEFAULT_GCS_PATH DEFAULT_GLOBALS DEFAULT_GZ_RSYNCABLE \
         DEFAULT_INFLUX_MODE DEFAULT_INFLUX_VERSION \
-        DEFAULT_LOG_LEVEL DEFAULT_MAINTENANCE DEFAULT_MAINTENANCE_ANALYZE DEFAULT_MAINTENANCE_CHECK_TABLES DEFAULT_MAINTENANCE_COMPACT \
+        DEFAULT_LOG_LEVEL DEFAULT_LOG_EVENTS DEFAULT_LOG_PROGRESS DEFAULT_MAINTENANCE DEFAULT_MAINTENANCE_ANALYZE DEFAULT_MAINTENANCE_CHECK_TABLES DEFAULT_MAINTENANCE_COMPACT \
         DEFAULT_MAINTENANCE_MEMORY_PURGE DEFAULT_MAINTENANCE_OPTIMIZE DEFAULT_MAINTENANCE_REINDEX DEFAULT_MAINTENANCE_SCHEDULE DEFAULT_MAINTENANCE_VACUUM \
         DEFAULT_NAME_EXCLUDE DEFAULT_ON_STORAGE_FAILURE \
         DEFAULT_POST_COMMAND DEFAULT_PRE_COMMAND DEFAULT_PROGRESS \
@@ -181,6 +181,14 @@ dbbackup_generate_configuration() {
     d_dir_mode="${DEFAULT_FILESYSTEM_PATH_PERMISSION}"
     d_user="${DBBACKUP_USER}"
     d_group="${DBBACKUP_GROUP}"
+    if [ -n "${DEFAULT_LOG_EVENTS}" ]; then
+        DBB_V="$(_dbbackup_tyone "${DEFAULT_LOG_EVENTS}")"
+        yq -i '.defaults.log.events = (strenv(DBB_V) == "true")' "${CONFIG_FILE_PATH}"
+    fi
+    if [ -n "${DEFAULT_LOG_PROGRESS}" ]; then
+        DBB_V="$(_dbbackup_tyone "${DEFAULT_LOG_PROGRESS}")"
+        yq -i '.defaults.log.progress = (strenv(DBB_V) == "true")' "${CONFIG_FILE_PATH}"
+    fi
     if [ -n "${DEFAULT_COMPRESSION}" ] || [ -n "${DEFAULT_COMPRESSION_LEVEL}" ] || [ -n "${DEFAULT_COMPRESSION_THREADS}" ] || [ -n "${DEFAULT_COMPRESSION_RSYNCABLE}" ]; then
         if [ -n "${DEFAULT_COMPRESSION}" ]; then
             DBB_C="${DEFAULT_COMPRESSION,,}"
@@ -320,6 +328,14 @@ dbbackup_generate_configuration() {
     if [ -n "${LOG_FORMAT}" ]; then
         DBB_V="${LOG_FORMAT,,}"
         yq -i '.log.format = strenv(DBB_V)' "${CONFIG_FILE_PATH}"
+    fi
+    if [ -n "${LOG_EVENTS}" ]; then
+        DBB_V="$(_dbbackup_tyone "${LOG_EVENTS}")"
+        yq -i '.log.events = (strenv(DBB_V) == "true")' "${CONFIG_FILE_PATH}"
+    fi
+    if [ -n "${LOG_PROGRESS}" ]; then
+        DBB_V="$(_dbbackup_tyone "${LOG_PROGRESS}")"
+        yq -i '.log.progress = (strenv(DBB_V) == "true")' "${CONFIG_FILE_PATH}"
     fi
     if [ -n "${LOG_COLOUR}" ]; then
         DBB_V="$(_dbbackup_tyone "${LOG_COLOUR}")"
@@ -843,6 +859,8 @@ dbbackup_generate_configuration() {
         local create_latest="$(_dbbackup_getv "${inst}" CREATE_LATEST_SYMLINK FALSE)"
         create_latest="${create_latest,,}"
         local log_level="$(_dbbackup_getv "${inst}" LOG_LEVEL "${DEFAULT_LOG_LEVEL}")"
+        local log_events="$(_dbbackup_getv "${inst}" LOG_EVENTS "")"
+        local log_progress="$(_dbbackup_getv "${inst}" LOG_PROGRESS "")"
         local size_format="$(_dbbackup_getv "${inst}" SIZE_FORMAT "")"
         encrypt="$(_dbbackup_getv "${inst}" ENCRYPT FALSE)"
         encrypt="${encrypt,,}"
@@ -1616,6 +1634,14 @@ dbbackup_generate_configuration() {
         if [ -n "${log_level}" ] && (printenv "DB${inst}_LOG_LEVEL" >/dev/null 2>&1 || printenv "DB_LOG_LEVEL" >/dev/null 2>&1); then
             DBB_V="$(_dbbackup_log_level "$log_level")"
             yq -i '.jobs[strenv(DBB_JNUM) | tonumber].log_level = strenv(DBB_V)' "${CONFIG_FILE_PATH}"
+        fi
+        if printenv "DB${inst}_LOG_EVENTS" >/dev/null 2>&1 || printenv "DB_LOG_EVENTS" >/dev/null 2>&1; then
+            DBB_V="$(_dbbackup_tyone "${log_events}")"
+            yq -i '.jobs[strenv(DBB_JNUM) | tonumber].log.events = (strenv(DBB_V) == "true")' "${CONFIG_FILE_PATH}"
+        fi
+        if printenv "DB${inst}_LOG_PROGRESS" >/dev/null 2>&1 || printenv "DB_LOG_PROGRESS" >/dev/null 2>&1; then
+            DBB_V="$(_dbbackup_tyone "${log_progress}")"
+            yq -i '.jobs[strenv(DBB_JNUM) | tonumber].log.progress = (strenv(DBB_V) == "true")' "${CONFIG_FILE_PATH}"
         fi
 
         # job log file only when DB##_LOG_PATH/LOG_FILE are explicitly set not inherited from the container default

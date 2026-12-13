@@ -36,6 +36,7 @@ func Setup(configPaths []string, sharedKey string, container bool, stateDir stri
 	mgr.SetContainer(container)
 
 	SetJournalDir(filepath.Join(stateDir, "stats", "journal"))
+	setJournalStateDir(stateDir)
 	if mgr.Enabled() {
 		tracker := NewTracker()
 		runner.SetOutcomeSink(func(o runner.Outcome) {

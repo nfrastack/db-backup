@@ -5,14 +5,14 @@
 
   outputs = { self, nixpkgs }:
     let
-      version = "5.1.2";
+      version = "5.2.0";
 
-      goVersion = "1.27.4";
+      goVersion = "1.27.5";
       goMajorMinor = nixpkgs.lib.versions.majorMinor goVersion;
       goAttr = "go_${nixpkgs.lib.replaceStrings ["."] ["_"] goMajorMinor}";
       goBuilder = "buildGo${nixpkgs.lib.replaceStrings ["."] [""] goMajorMinor}Module";
 
-      goOverrideHash = "sha256-c8+4VxrsDAEXdofbhxY9Rqog6XeWcncokaoXZU2aYJk=";
+      goOverrideHash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
 
       buildDate =
         let
@@ -99,7 +99,7 @@
               "-X main.buildCommit=${buildCommit}"
             ];
 
-            vendorHash = "sha256-FDCgECuUlblwswnrvmZnVnbQmMjZRnUms9FlbOEml+4=";
+            vendorHash = "sha256-M3qsLd2gm2NpXBQOXVhSga4hvn4ExFKc4813ltI6W7I=";
           };
         });
 

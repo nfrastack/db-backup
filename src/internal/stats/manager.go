@@ -83,7 +83,8 @@ func (m *Manager) Enabled() bool {
 	return m != nil && m.cfg != nil && m.cfg.Enabled
 }
 
-// generate, write instance_id just to differentiate new vs existing instance
+// generate, write instance_id just to differentiate new vs existing instance.
+// id is minted once per state dir and shared with the execution journal
 func (m *Manager) EnsureInstanceID() string {
 	if m == nil || m.state == nil {
 		return ""
@@ -91,11 +92,12 @@ func (m *Manager) EnsureInstanceID() string {
 	if m.state.InstanceID != "" {
 		return m.state.InstanceID
 	}
-	id := newID()
-	m.state.InstanceID = id
-	if err := m.persist(); err != nil {
+	id, err := config.EnsureInstanceID(m.stateDir)
+	if err != nil {
 		m.warnNotPersisted(err)
+		return ""
 	}
+	m.state.InstanceID = id
 	return id
 }
 
@@ -355,9 +357,14 @@ func (m *Manager) VersionCheckEnabled() bool {
 }
 
 // checking version on demand
-func (m *Manager) checkVersion(ctx context.Context, version string, opts Options) (*VersionResponse, error) {
+func (m *Manager) checkVersion(ctx context.Context, version string, opts Options) (resp *VersionResponse, err error) {
+	defer func() {
+		if OnVersionCheck != nil {
+			OnVersionCheck(version, resp, err)
+		}
+	}()
 	payload := CheckPayload(ToolDBBackup, version, opts)
-	resp, err := m.client.CheckVersion(ctx, payload)
+	resp, err = m.client.CheckVersion(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -554,15 +561,6 @@ func lastActivityInLoc(last string) string {
 	return t.In(loc).Format(time.RFC3339)
 }
 
-// 128bit random id for instance_id
-func newID() string {
-	b := make([]byte, 16)
-	if _, err := randRead(b); err != nil {
-		return fmt.Sprintf("%d", time.Now().UnixNano())
-	}
-	return fmt.Sprintf("%x", b)
-}
-
 // return next due time or 'now'
 func (m *Manager) nextDue(last, freq string, now time.Time) string {
 	if m == nil {
@@ -587,6 +585,7 @@ func (m *Manager) nextDue(last, freq string, now time.Time) string {
 }
 
 var OnLicenseVerdict func(licenseID string, revoked bool)
+var OnVersionCheck func(current string, resp *VersionResponse, err error)
 
 // announce the version response as info when it is debug if not
 func (m *Manager) notifyVersion(current string, opts Options, resp *VersionResponse) {

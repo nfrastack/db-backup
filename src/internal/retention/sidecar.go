@@ -5,6 +5,7 @@
 package retention
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -198,17 +199,32 @@ func TimestampString() string {
 	return time.Now().Format("20060102-150405")
 }
 
-func WriteSidecar(st storage.Storage, filename string, sc *Sidecar) error {
+func MarshalSidecar(sc *Sidecar) ([]byte, error) {
 	data, err := json.MarshalIndent(sc, "", "  ")
 	if err != nil {
-		return fmt.Errorf("marshal sidecar: %w", err)
+		return nil, fmt.Errorf("marshal sidecar: %w", err)
 	}
+	if len(data) > maxSidecarSize {
+		return nil, fmt.Errorf("sidecar exceeds %d-byte limit", maxSidecarSize)
+	}
+	return data, nil
+}
+
+func WriteSidecarBytes(st storage.Storage, filename string, data []byte) error {
 	if len(data) > maxSidecarSize {
 		return fmt.Errorf("sidecar exceeds %d-byte limit", maxSidecarSize)
 	}
 	name := SidecarName(filename)
-	_, err = st.Upload(context.Background(), name, strings.NewReader(string(data)))
+	_, err := st.Upload(context.Background(), name, bytes.NewReader(data))
 	return err
+}
+
+func WriteSidecar(st storage.Storage, filename string, sc *Sidecar) error {
+	data, err := MarshalSidecar(sc)
+	if err != nil {
+		return err
+	}
+	return WriteSidecarBytes(st, filename, data)
 }
 
 func stripFormatExt(s string) string {

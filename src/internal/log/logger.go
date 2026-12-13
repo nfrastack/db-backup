@@ -58,8 +58,11 @@ const (
 	LevelStyleKV      = "kv"      // level=<lower>
 )
 
+type CaptureFunc func(level Level, action string, msg string, fields []any)
+
 type Logger struct {
 	mu          sync.RWMutex
+	capture     CaptureFunc
 	level       Level
 	format      Format
 	logType     LogType
@@ -85,8 +88,6 @@ type Logger struct {
 }
 
 var Default = New(LevelInfo, FormatText)
-
-// auto
 
 type loggerSnapshot struct {
 	level       Level
@@ -542,11 +543,28 @@ func (l *Logger) logAt(level Level, override Level, colour *bool, action, msg st
 	l.logAtPath(level, override, colour, "", action, msg, fields...)
 }
 
+func (l *Logger) getCapture() CaptureFunc {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.capture
+}
+
+func (l *Logger) SetCapture(f CaptureFunc) {
+	l.mu.Lock()
+	l.capture = f
+	l.mu.Unlock()
+}
+
+func SetCapture(f CaptureFunc) { Default.SetCapture(f) }
+
 func (l *Logger) logAtPath(level Level, override Level, colour *bool, path, action, msg string, fields ...any) {
-	snap := l.snapshot()
 	if override == LevelNone {
 		return
 	}
+	if f := l.getCapture(); f != nil {
+		f(level, action, msg, fields)
+	}
+	snap := l.snapshot()
 	if override != 0 {
 		if level < override {
 			return

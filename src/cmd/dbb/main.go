@@ -10,11 +10,13 @@ import (
 	"os"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/nfrastack/db-backup/internal/stats"
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/container"
+	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
@@ -26,31 +28,35 @@ var Version = "dev"
 var buildDate = "unknown"
 
 var (
-	globalConfigPaths   []string
-	globalConfigPath    string
-	globalContainer     bool
-	globalSystemd       bool
-	globalLogLevel      string
-	globalLogFormat     string
-	globalLogType       string
-	globalLogPath       string
-	globalLogUser       string
-	globalLogGroup      string
-	globalLogFileMode   string
-	globalLogDirMode    string
-	globalLogColour     *bool
-	globalLogPrefix     *bool
-	globalLogPrefixFmt  string
-	globalLogSessionID  *bool
-	globalLogRunID      *bool
-	globalLogTimings    *bool
-	globalLogSizeFormat string
-	globalLogTimezone   string
-	globalLogUTC        *bool
-	globalLogLevelStyle string
-	globalLogTimeQuoted *bool
-	globalProgress      *bool
-	globalDryRun        *bool
+	globalConfigPaths    []string
+	globalConfigPath     string
+	globalContainer      bool
+	globalSystemd        bool
+	globalLogLevel       string
+	globalLogFormat      string
+	globalLogType        string
+	globalLogPath        string
+	globalLogUser        string
+	globalLogGroup       string
+	globalLogFileMode    string
+	globalLogDirMode     string
+	globalLogColour      *bool
+	globalLogPrefix      *bool
+	globalLogPrefixFmt   string
+	globalLogSessionID   *bool
+	globalLogRunID       *bool
+	globalLogTimings     *bool
+	globalLogSizeFormat  string
+	globalLogTimezone    string
+	globalLogUTC         *bool
+	globalLogLevelStyle  string
+	globalLogTimeQuoted  *bool
+	globalProgress       *bool
+	globalDryRun         *bool
+	globalJournalDir     string
+	globalJournalConfig  journal.Config
+	globalJournalCapture string
+	globalExecutionMode  string
 )
 
 type manualDetail struct {
@@ -72,6 +78,8 @@ var commands = map[string]command{
 	"dump":      {run: cmdDump, desc: "Run a backup and pipe/save it"},
 	"restore":   {run: cmdRestore, desc: "Restore a backup (interactive or CLI)", supported: true, feature: "restore"},
 	"scheduler": {run: cmdScheduler, desc: "Run the scheduling daemon"},
+	"status":    {run: cmdStatus, desc: "Show live job status"},
+	"journal":   {run: cmdJournal, desc: "Query run history and export journal data"},
 	"list":      {run: cmdList, desc: "List available backups"},
 	"verify":    {run: cmdVerify, desc: "Verify backup integrity"},
 	"prune":     {run: cmdPrune, desc: "Prune old backups"},
@@ -93,7 +101,7 @@ var commandGroups = []struct {
 	cmds  []string
 }{
 	{"Backup", []string{"dump", "restore", "verify"}},
-	{"Scheduling", []string{"scheduler"}},
+	{"Scheduling", []string{"scheduler", "status", "journal"}},
 	{"License", []string{"license"}},
 	{"Maintenance", []string{"maintain"}},
 	{"Retention", []string{"prune", "archive", "list"}},
@@ -165,8 +173,8 @@ func hasCommercialNotice() bool {
 
 func main() {
 	invocation := os.Getenv("INVOCATION_ID") != ""
-	journal := os.Getenv("JOURNAL_STREAM") != ""
-	globalSystemd = invocation || journal
+	journalStream := os.Getenv("JOURNAL_STREAM") != ""
+	globalSystemd = invocation || journalStream
 
 	runner.SetVersion(Version)
 	version.Apply(Version, buildChannel, buildCommit, buildDate)
@@ -462,16 +470,58 @@ Commands:
 	}
 
 	var stateDir, tempDir string
+	var journalCfg *config.JournalConfig
 	if len(globalConfigPaths) > 0 {
 		if sc, err := config.LoadStartupConfig(globalConfigPaths...); err == nil && sc != nil {
 			if sc.State != nil {
 				stateDir = sc.State.Dir
+			}
+			if sc.Journal != nil {
+				journalCfg = sc.Journal
 			}
 			tempDir = sc.TempDir
 		}
 	}
 
 	globalStateDir := config.ResolveStateDir(stateDir)
+	globalJournalDir = globalStateDir
+	globalJournalConfig = journal.Config{Type: "sqlite", StateDir: globalJournalDir}
+	if journalCfg != nil {
+		globalJournalConfig.Type = journalCfg.Type
+		if journalCfg.DSN != "" {
+			dsn, err := config.ResolveSecret(journalCfg.DSN)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "ERROR: journal dsn: %v\n", err)
+				os.Exit(1)
+			}
+			globalJournalConfig.DSN = dsn
+		}
+		if journalCfg.Enabled != nil && !*journalCfg.Enabled {
+			globalJournalConfig.Disabled = true
+		}
+		tuned := journalCfg.Capture != nil || journalCfg.Retention != nil || journalCfg.HistoryRetention != nil
+		if tuned && license.Community() {
+			log.Warn("startup", "journal tuning requires a Supporter license; using defaults")
+		} else {
+			if journalCfg.Capture != nil {
+				globalJournalCapture = *journalCfg.Capture
+			}
+			if journalCfg.Retention != nil {
+				if d, err := config.ParseRetention(*journalCfg.Retention); err == nil {
+					journal.SetTraceRetention(d)
+				} else {
+					log.Warn("startup", "invalid journal retention, using default", "value", *journalCfg.Retention)
+				}
+			}
+			if journalCfg.HistoryRetention != nil {
+				if d, err := config.ParseRetention(*journalCfg.HistoryRetention); err != nil {
+					log.Warn("startup", "invalid journal history retention, keeping full history", "value", *journalCfg.HistoryRetention)
+				} else if d > 0 {
+					journal.SetHistoryRetention(d)
+				}
+			}
+		}
+	}
 	license.SetStateDir(globalStateDir)
 
 	globalTempDir := config.ResolveTempDir(tempDir)
@@ -732,6 +782,30 @@ Commands:
 	runner.SetDryRun(*dryRun || (globalDryRun != nil && *globalDryRun))
 
 	if c, ok := commands[cmd]; ok {
+		if globalExecutionMode == "" {
+			globalExecutionMode = "foreground"
+		}
+		stats.OnVersionCheck = recordJournalVersionCheck
+		runner.SetArtifactSink(recordJournalArtifact)
+		taskEvents, taskProgress := false, false
+		if cfgLog != nil {
+			if cfgLog.Events != nil {
+				taskEvents = *cfgLog.Events
+			} else if cfgLog.TaskEvents != nil {
+				taskEvents = *cfgLog.TaskEvents
+				log.Warn("config", "log.task_events is deprecated; use log.events (removed in 5.4)")
+			}
+			if cfgLog.Progress != nil {
+				taskProgress = *cfgLog.Progress
+			} else if cfgLog.TaskProgress != nil {
+				taskProgress = *cfgLog.TaskProgress
+				log.Warn("config", "log.task_progress is deprecated; use log.progress (removed in 5.4)")
+			}
+		}
+		runner.SetTaskLogging(taskEvents, taskProgress)
+		runner.SetTaskSink(recordJournalTask)
+		runner.SetCaptureDefault(globalJournalCapture)
+		log.SetCapture(recordJournalLog)
 		start := time.Now()
 		manualOpDetail = manualDetail{}
 		code := c.run(filtered)

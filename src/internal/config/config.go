@@ -5,7 +5,9 @@
 package config
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -28,6 +30,7 @@ type Config struct {
 	License         *LicenseConfig         `yaml:"license,omitempty"`
 	Profiles        *ProfilesConfig        `yaml:"profiles,omitempty"`
 	State           *StateConfig           `yaml:"state,omitempty"`
+	Journal         *JournalConfig         `yaml:"journal,omitempty"`
 	Stats           *StatsConfig           `yaml:"stats,omitempty"`
 	CheckNewVersion *CheckNewVersionConfig `yaml:"check_new_version,omitempty"`
 	TempDir         string                 `yaml:"temp_dir,omitempty"`
@@ -75,6 +78,10 @@ type LogConfig struct {
 	UTC          *bool  `yaml:"utc,omitempty"`
 	LevelStyle   string `yaml:"level_style,omitempty"`
 	TimeQuoted   *bool  `yaml:"time_quoted,omitempty"`
+	Events       *bool  `yaml:"events,omitempty"`
+	Progress     *bool  `yaml:"progress,omitempty"`
+	TaskEvents   *bool  `yaml:"task_events,omitempty"`
+	TaskProgress *bool  `yaml:"task_progress,omitempty"`
 }
 
 type ConnConfig struct {
@@ -171,6 +178,11 @@ type NoticeShow struct {
 	LastCheck int    `json:"k,omitempty"`
 }
 
+type JobLogConfig struct {
+	Events   *bool `yaml:"events,omitempty"`
+	Progress *bool `yaml:"progress,omitempty"`
+}
+
 type DefaultsConfig struct {
 	Backup       *BackupConfig       `yaml:"backup"`
 	Compression  *CompressionConfig  `yaml:"compression"`
@@ -182,6 +194,9 @@ type DefaultsConfig struct {
 	Hooks        *HooksConfig        `yaml:"hooks"`
 	Connectivity *ConnectivityConfig `yaml:"connectivity,omitempty"`
 	Progress     *bool               `yaml:"progress,omitempty"`
+	Log          *JobLogConfig       `yaml:"log,omitempty"`
+	LogEvents    *bool               `yaml:"log_events,omitempty"`
+	LogProgress  *bool               `yaml:"log_progress,omitempty"`
 }
 
 type HooksConfig struct {
@@ -232,8 +247,62 @@ const (
 	MethodFull   = "full"
 )
 
+type JournalConfig struct {
+	Type             string  `yaml:"type"`
+	DSN              string  `yaml:"dsn,omitempty"`
+	Enabled          *bool   `yaml:"enabled,omitempty"`
+	Capture          *string `yaml:"capture,omitempty"`
+	Retention        *string `yaml:"retention,omitempty"`
+	HistoryRetention *string `yaml:"history_retention,omitempty"`
+}
+
+type JobJournalConfig struct {
+	Capture *string `yaml:"capture,omitempty"`
+}
+
+func MaxJobWithin(jobs []JobConfig) time.Duration {
+	var best time.Duration
+	for i := range jobs {
+		r := jobs[i].Retention
+		if r == nil || r.Within == "" {
+			continue
+		}
+		if d, err := ParseRetention(r.Within); err == nil && d > best {
+			best = d
+		}
+	}
+	return best
+}
+
+func (c *Config) JournalTraceRetention(fallback time.Duration) time.Duration {
+	if c != nil && c.Journal != nil && c.Journal.Retention != nil && *c.Journal.Retention != "" {
+		if d, err := ParseRetention(*c.Journal.Retention); err == nil {
+			return d
+		}
+	}
+	best := fallback
+	if c != nil {
+		if derived := MaxJobWithin(c.Jobs); derived > 0 {
+			best = derived
+		}
+	}
+	return best
+}
+
+func (c *Config) JournalHistoryRetention() (time.Duration, bool) {
+	if c == nil || c.Journal == nil || c.Journal.HistoryRetention == nil || *c.Journal.HistoryRetention == "" {
+		return 0, false
+	}
+	d, err := ParseRetention(*c.Journal.HistoryRetention)
+	if err != nil || d <= 0 {
+		return 0, false
+	}
+	return d, true
+}
+
 type StartupConfig struct {
 	State           *StateConfig           `yaml:"state,omitempty"`
+	Journal         *JournalConfig         `yaml:"journal,omitempty"`
 	Stats           *StatsConfig           `yaml:"stats,omitempty"`
 	CheckNewVersion *CheckNewVersionConfig `yaml:"check_new_version,omitempty"`
 	TempDir         string                 `yaml:"temp_dir,omitempty"`
@@ -389,7 +458,7 @@ func LoadStartupConfig(paths ...string) (*StartupConfig, error) {
 	if err := cfg.CheckNewVersion.Validate(); err != nil {
 		return nil, err
 	}
-	return &StartupConfig{State: cfg.State, Stats: cfg.Stats, CheckNewVersion: cfg.CheckNewVersion, TempDir: cfg.TempDir}, nil
+	return &StartupConfig{State: cfg.State, Journal: cfg.Journal, Stats: cfg.Stats, CheckNewVersion: cfg.CheckNewVersion, TempDir: cfg.TempDir}, nil
 }
 
 func LoadStorageProfile(paths []string, name string) (*StorageConfig, error) {
@@ -578,6 +647,40 @@ func WriteStatsState(stateDir string, st *StatsState) error {
 		return fmt.Errorf("writing usage stats state: %w", err)
 	}
 	return os.Rename(tmp, p)
+}
+
+func ReadInstanceID(stateDir string) string {
+	st, err := ReadStatsState(stateDir)
+	if err != nil || st == nil {
+		return ""
+	}
+	return st.InstanceID
+}
+
+func EnsureInstanceID(stateDir string) (string, error) {
+	if stateDir == "" {
+		return "", errors.New("no state.dir configured - state is ephemeral")
+	}
+	st, err := ReadStatsState(stateDir)
+	if err != nil {
+		return "", err
+	}
+	if st.InstanceID != "" {
+		return st.InstanceID, nil
+	}
+	st.InstanceID = newInstanceID()
+	if err := WriteStatsState(stateDir, st); err != nil {
+		return "", err
+	}
+	return st.InstanceID, nil
+}
+
+func newInstanceID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%x", b[:])
 }
 
 func ReadVersionState(stateDir string) (*VersionState, error) {
@@ -971,6 +1074,46 @@ func (c *Config) resolveJob(job *JobConfig) {
 	if job.Progress == nil && c != nil && c.Defaults != nil && c.Defaults.Progress != nil && !job.unsetKey("progress") {
 		p := *c.Defaults.Progress
 		job.Progress = &p
+	}
+	if job.Log == nil {
+		job.Log = &JobLogConfig{}
+	}
+	var defaultLog *JobLogConfig
+	var defaultLogEvents, defaultLogProgress *bool
+	if c != nil && c.Defaults != nil {
+		defaultLog = c.Defaults.Log
+		defaultLogEvents = c.Defaults.LogEvents
+		defaultLogProgress = c.Defaults.LogProgress
+	}
+	if job.Log.Events == nil {
+		switch {
+		case job.LogEvents != nil:
+			v := *job.LogEvents
+			job.Log.Events = &v
+			fmt.Fprintln(os.Stderr, "WARN: job log_events is deprecated; use log.events (removed in 5.4)")
+		case defaultLog != nil && defaultLog.Events != nil:
+			v := *defaultLog.Events
+			job.Log.Events = &v
+		case defaultLogEvents != nil:
+			v := *defaultLogEvents
+			job.Log.Events = &v
+			fmt.Fprintln(os.Stderr, "WARN: defaults log_events is deprecated; use log.events (removed in 5.4)")
+		}
+	}
+	if job.Log.Progress == nil {
+		switch {
+		case job.LogProgress != nil:
+			v := *job.LogProgress
+			job.Log.Progress = &v
+			fmt.Fprintln(os.Stderr, "WARN: job log_progress is deprecated; use log.progress (removed in 5.4)")
+		case defaultLog != nil && defaultLog.Progress != nil:
+			v := *defaultLog.Progress
+			job.Log.Progress = &v
+		case defaultLogProgress != nil:
+			v := *defaultLogProgress
+			job.Log.Progress = &v
+			fmt.Fprintln(os.Stderr, "WARN: defaults log_progress is deprecated; use log.progress (removed in 5.4)")
+		}
 	}
 }
 
