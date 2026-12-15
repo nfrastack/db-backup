@@ -101,15 +101,14 @@ func communitySMTPConfig(cfg *config.SMTPConfig) *config.SMTPConfig {
 	if cfg == nil || license.Edition() != "community" {
 		return cfg
 	}
-	if !cfg.HTML && cfg.Footer == "" && len(cfg.Fields) == 0 {
+	if !cfg.HTML && len(cfg.Fields) == 0 {
 		return cfg
 	}
 	communitySMTPWarnOnce.Do(func() {
-		log.Warn("notifications", "community ignores custom smtp presentation: html, footer, and fields require a supporter license")
+		log.Warn("notifications", "community ignores custom smtp presentation: html and fields require a supporter license")
 	})
 	stripped := *cfg
 	stripped.HTML = false
-	stripped.Footer = ""
 	stripped.Fields = nil
 	return &stripped
 }

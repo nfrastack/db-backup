@@ -321,7 +321,11 @@ func (s *Scheduler) runOnceJobWithTrigger(ctx context.Context, job config.JobCon
 				message = "job failed"
 			}
 		}
-		s.finishJournalRun(journalStore, job, journalRunID, status, category, message)
+		nextRun := ""
+		if wait := nextJobDurationAt(job.Schedule, time.Now()); wait > 0 {
+			nextRun = time.Now().Add(wait).UTC().Format(time.RFC3339)
+		}
+		s.finishJournalRun(journalStore, job, journalRunID, status, category, message, nextRun)
 	}()
 	if s.slots != nil {
 		tq := time.Now()

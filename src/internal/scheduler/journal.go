@@ -68,7 +68,7 @@ func (s *Scheduler) markJournalRunning(ctx context.Context, store *journal.Store
 	}
 }
 
-func (s *Scheduler) finishJournalRun(store *journal.Store, job config.JobConfig, runID, status, category, message string) {
+func (s *Scheduler) finishJournalRun(store *journal.Store, job config.JobConfig, runID, status, category, message, nextRun string) {
 	if store == nil {
 		return
 	}
@@ -85,7 +85,7 @@ func (s *Scheduler) finishJournalRun(store *journal.Store, job config.JobConfig,
 		eventType = journal.EventRunFailed
 	}
 	if eventType != "" {
-		stats := notification.RunStats{}
+		stats := notification.RunStats{NextRun: nextRun}
 		if outcome, ok := runner.TakeOutcome(runID); ok {
 			stats.Bytes = outcome.Bytes
 			stats.RawBytes = outcome.RawBytes
