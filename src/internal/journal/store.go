@@ -35,6 +35,7 @@ const (
 	EventTaskFailed      = "task.failed"
 	EventArtifactCreated = "artifact.created"
 	EventArtifactFailed  = "artifact.failed"
+	EventDigestReady     = "notification.digest"
 )
 
 var ErrRunState = errors.New("run is not in the expected state")
@@ -1621,6 +1622,12 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	if len(items) > 0 {
 		eventKey = "digest:" + strconv.FormatInt(items[0].id, 10)
 	}
+	problems := 0
+	for _, item := range items {
+		if item.status == StatusFailed || item.status == StatusTimedOut {
+			problems++
+		}
+	}
 	if summary == "" {
 		if len(items) == 0 {
 			summary = "No notification events in this window."
@@ -1628,7 +1635,7 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 			summary = digestSummary(items)
 		}
 	}
-	payload, err := json.Marshal(map[string]any{"message": summary})
+	payload, err := json.Marshal(map[string]any{"message": summary, "count": len(items), "problems": problems})
 	if err != nil {
 		return "", 0, fmt.Errorf("encode notification digest: %w", err)
 	}
@@ -1681,26 +1688,144 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 }
 
 func digestSummary(items []digestItem) string {
-	lines := make([]string, 0, len(items))
+	type taskState struct {
+		status string
+		detail string
+	}
+	type jobStat struct {
+		order    int
+		runs     int
+		runOK    int
+		runFail  int
+		runMsg   string
+		tasks    map[string]taskState
+		taskOrder []string
+		first    time.Time
+		last     time.Time
+	}
+	jobs := map[string]*jobStat{}
+	var order []string
 	for _, item := range items {
-		line := item.jobName + " " + item.status
-		if item.taskName != "" {
-			line += " (" + item.taskName + ")"
+		st := jobs[item.jobName]
+		if st == nil {
+			st = &jobStat{tasks: map[string]taskState{}}
+			jobs[item.jobName] = st
+			order = append(order, item.jobName)
+		}
+		if st.first.IsZero() || item.occurredAt.Before(st.first) {
+			st.first = item.occurredAt
+		}
+		if item.occurredAt.After(st.last) {
+			st.last = item.occurredAt
 		}
 		var payload struct {
 			Category string `json:"category"`
 			Message  string `json:"message"`
 		}
-		if json.Unmarshal([]byte(item.payloadJSON), &payload) == nil {
-			if payload.Message != "" {
-				line += ": " + payload.Message
-			} else if payload.Category != "" {
-				line += ": " + payload.Category
+		_ = json.Unmarshal([]byte(item.payloadJSON), &payload)
+		if item.taskName == "" {
+			if item.eventType == EventRunStarted {
+				continue
+			}
+			st.runs++
+			if item.status == StatusSucceeded {
+				st.runOK++
+			} else {
+				st.runFail++
+				if st.runMsg == "" {
+					st.runMsg = payload.Message
+					if st.runMsg == "" {
+						st.runMsg = payload.Category
+					}
+				}
+			}
+			continue
+		}
+		detail := payload.Message
+		if detail == "" {
+			detail = payload.Category
+		}
+		if _, seen := st.tasks[item.taskName]; !seen {
+			st.taskOrder = append(st.taskOrder, item.taskName)
+		}
+		if item.status == StatusSucceeded || item.status == StatusFailed {
+			st.tasks[item.taskName] = taskState{status: item.status, detail: detail}
+		} else if _, ok := st.tasks[item.taskName]; !ok {
+			st.tasks[item.taskName] = taskState{status: item.status}
+		}
+	}
+	formatRange := func(first, last time.Time) string {
+		if first.IsZero() {
+			return ""
+		}
+		if last.IsZero() || last.Equal(first) {
+			return first.UTC().Format("2006-01-02 15:04 UTC")
+		}
+		if first.UTC().Format("2006-01-02") == last.UTC().Format("2006-01-02") {
+			return first.UTC().Format("2006-01-02 15:04") + "-" + last.UTC().Format("15:04 UTC")
+		}
+		return first.UTC().Format("2006-01-02 15:04 UTC") + " - " + last.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	var lines []string
+	for _, name := range order {
+		st := jobs[name]
+		parts := []string{}
+		if st.runs > 0 {
+			if st.runFail == 0 {
+				parts = append(parts, fmt.Sprintf("%d run%s succeeded", st.runs, pluralS(st.runs)))
+			} else {
+				parts = append(parts, fmt.Sprintf("%d run%s failed", st.runs, pluralS(st.runs)))
 			}
 		}
+		succeeded, failed := 0, 0
+		for _, task := range st.taskOrder {
+			switch st.tasks[task].status {
+			case StatusSucceeded:
+				succeeded++
+			case StatusFailed:
+				failed++
+			}
+		}
+		if succeeded+failed > 0 {
+			summary := fmt.Sprintf("%d task%s succeeded", succeeded, pluralS(succeeded))
+			if failed > 0 {
+				summary = fmt.Sprintf("%d task%s failed, %d succeeded", failed, pluralS(failed), succeeded)
+			}
+			parts = append(parts, summary)
+		}
+		line := name + ": " + strings.Join(parts, "; ")
+		if r := formatRange(st.first, st.last); r != "" {
+			line += " (" + r + ")"
+		}
 		lines = append(lines, line)
+		if st.runMsg != "" && st.runFail > 0 {
+			lines = append(lines, "  failed: " + oneLine(st.runMsg))
+		}
+		shown := 0
+		for _, task := range st.taskOrder {
+			ts := st.tasks[task]
+			if ts.status != StatusFailed || ts.detail == "" || shown >= 3 {
+				continue
+			}
+			lines = append(lines, "  failed: " + task + " - " + oneLine(ts.detail))
+			shown++
+		}
+		if failed > shown {
+			lines = append(lines, fmt.Sprintf("  ... and %d more failed tasks", failed-shown))
+		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func pluralS(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+func oneLine(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
 }
 
 func (s *Store) CountSentNotifications(ctx context.Context, channel, destinationKey string, since time.Time) (int, error) {
