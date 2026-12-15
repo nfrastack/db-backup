@@ -20,6 +20,7 @@ type digestConfig struct {
 	Interval string `yaml:"interval"`
 	Since    string `yaml:"since"`
 	SendWhen string `yaml:"send_when"`
+	Tasks    *bool  `yaml:"tasks"`
 }
 
 func decodeDigest(cfg map[string]any) (digestConfig, time.Duration, bool, error) {
