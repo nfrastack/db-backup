@@ -33,11 +33,32 @@ func licenseInstallDir(system bool, configPaths []string) string {
 	return config.ResolveStateDir(license.StateDir())
 }
 
+func warnWindowDays(cfgWarn int, lic *license.License) int {
+	if cfgWarn > 0 {
+		return cfgWarn
+	}
+	if lic != nil {
+		issued, err1 := time.Parse(time.RFC3339, lic.IssuedAt)
+		expiry, err2 := time.Parse(time.RFC3339, lic.ExpiresAt)
+		if err1 == nil && err2 == nil {
+			switch term := expiry.Sub(issued); {
+			case term <= 0:
+			case term < 62*24*time.Hour:
+				return 3
+			case term < 200*24*time.Hour:
+				return 7
+			default:
+				return 14
+			}
+		}
+	}
+	return 7
+}
+
 func SetupLicenseWatch(configPaths []string) {
-	const warnDefault = 14
-	warnDays := warnDefault
+	cfgWarn := 0
 	if cfg, err := config.LoadLicenseConfig(configPaths...); err == nil && cfg != nil && cfg.WarnDays > 0 {
-		warnDays = cfg.WarnDays
+		cfgWarn = cfg.WarnDays
 	}
 
 	state := ""
@@ -62,7 +83,10 @@ func SetupLicenseWatch(configPaths []string) {
 			return
 		}
 		state = "valid"
-		if d := license.DaysRemaining(); d >= 0 && d <= warnDays {
+		windowDays := warnWindowDays(cfgWarn, lic)
+		_ = TryAutoRefresh(configPaths, windowDays, false)
+		if d := license.DaysRemaining(); d >= 0 && d <= windowDays && warnDue(lic.LicenseID) {
+			markWarned(lic.LicenseID)
 			log.Warn("license", "license is expiring soon",
 				"days_remaining", d, "expires_at", lic.ExpiresAt,
 				"msg_hint", "instructions for renewal will be send to the billing address on file")
@@ -83,6 +107,7 @@ func RunLicense(args []string, configPaths []string, key string) int {
 	fs := flag.NewFlagSet("license", flag.ExitOnError)
 	install := fs.String("install", "", "Install a license file")
 	check := fs.String("check", "", "Check license validity")
+	refresh := fs.Bool("refresh", false, "Fetch the latest renewed artifact from the server now")
 	system := fs.Bool("system", false, "Install system-wide to /etc (requires root)")
 	showCustomer := fs.Bool("show-customer", false, "Include customer identity details")
 	fs.Parse(args)
@@ -111,6 +136,7 @@ func RunLicense(args []string, configPaths []string, key string) int {
 			fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 			return 1
 		}
+		license.ClearRefreshCache()
 		fmt.Printf("Installed license for %s (%s) at %s\n", lic.Customer.Name, lic.Tier, dst)
 		if !license.IsDiscoveryPath(dst) {
 			fmt.Fprintf(os.Stderr, "WARN: %s is not a license discovery path - the binary will not load it automatically.\n", dst)
@@ -126,6 +152,34 @@ func RunLicense(args []string, configPaths []string, key string) int {
 		}
 		fmt.Fprintf(os.Stderr, "%s\n", res.Reason)
 		return 1
+	}
+
+	if *refresh {
+		cfgWarn := 0
+		if cfg, err := config.LoadLicenseConfig(configPaths...); err == nil && cfg != nil && cfg.WarnDays > 0 {
+			cfgWarn = cfg.WarnDays
+		}
+		lic, _ := license.Installed()
+		switch TryAutoRefresh(configPaths, warnWindowDays(cfgWarn, lic), true) {
+		case RefreshRefreshed:
+			fmt.Println("License refreshed - renewed artifact installed.")
+			return 0
+		case RefreshUnchanged:
+			fmt.Println("License is already up to date.")
+			return 0
+		case RefreshManual:
+			fmt.Fprintln(os.Stderr, "A renewed artifact exists but the install source is not a writable file - install the emailed artifact by hand.")
+			return 1
+		case RefreshRevoked:
+			fmt.Fprintln(os.Stderr, "License is revoked - supporter features are disabled.")
+			return 1
+		case RefreshFailed:
+			fmt.Fprintln(os.Stderr, "Refresh failed (offline or server error) - keeping on-disk license.")
+			return 1
+		default:
+			fmt.Println("No refresh due (trial, disabled, or not expiring soon).")
+			return 0
+		}
 	}
 
 	lic, err := license.Installed()
@@ -146,6 +200,9 @@ func RunLicense(args []string, configPaths []string, key string) int {
 			fmt.Printf("  org     : %s\n", mask(lic.Customer.OrgID))
 		}
 		fmt.Printf("  license : %s\n", lic.LicenseID)
+		if src := license.LoadedFrom(); src != "" {
+			fmt.Printf("  source  : %s\n", src)
+		}
 		fmt.Printf("  expires : %s\n", lic.ExpiresAt)
 		if d := license.DaysRemaining(); d >= 0 {
 			if d == 0 && license.IsExpired(lic) {
@@ -155,6 +212,12 @@ func RunLicense(args []string, configPaths []string, key string) int {
 			}
 		}
 		fmt.Printf("  features: %s\n", strings.Join(lic.Features, ", "))
+		if len(lic.Extensions) > 0 {
+			fmt.Printf("  renewals: %d\n", len(lic.Extensions))
+			for _, x := range lic.Extensions {
+				fmt.Printf("    - %s +%dd (%s)\n", x.At, x.Days, x.Reason)
+			}
+		}
 
 		PrintRevocationStatus(lic, configPaths, key)
 		return 0

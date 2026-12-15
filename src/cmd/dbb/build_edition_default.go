@@ -122,6 +122,7 @@ func reportLicenseVerdict(revoked bool) {
 
 func startEditionBackgroundServices() {
 	stats.OnLicenseVerdict = revlicense.NoteServerVerdict
+	stats.OnVersionArtifact = revlicense.ApplyRefreshedArtifact
 	license.IsRevoked = revlicense.IsRevokedCached
 }
 

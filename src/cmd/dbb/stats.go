@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/stats"
 )
 
@@ -79,7 +80,13 @@ func statsCmd(file, format string) int {
 // shared build options version, image tag (opt), license, channel, commit, runtime, log settings
 func statsOpts() stats.Options {
 	licenseID := editionLicenseID()
-	return stats.BuildOptions(Version, stats.ImageVersion(), licenseID, resolveChannel(Version), resolveCommit(Version),
+	opts := stats.BuildOptions(Version, stats.ImageVersion(), licenseID, resolveChannel(Version), resolveCommit(Version),
 		stats.RuntimeInfo{Container: globalContainer, Systemd: globalSystemd},
 		stats.LogOptions{Level: globalLogLevel, Format: globalLogFormat, Type: globalLogType})
+	if lic, err := license.Installed(); err == nil && lic != nil {
+		if exp, ok := lic.ExpiryTime(); ok {
+			opts.LicenseExpiresAt = exp.Unix()
+		}
+	}
+	return opts
 }

@@ -66,6 +66,7 @@ type VersionResponse struct {
 	ChangelogURL   string           `json:"changelog_url,omitempty"`
 	ImageLatest    string           `json:"image_latest,omitempty"`
 	LicenseRevoked bool             `json:"license_revoked,omitempty"`
+	LicenseArtifact string          `json:"license_artifact,omitempty"`
 	Channel        string           `json:"channel,omitempty"`
 	Message        string           `json:"message,omitempty"`
 	Notices        []VersionNotice  `json:"notices,omitempty"`

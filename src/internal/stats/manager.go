@@ -60,6 +60,9 @@ func CheckPayload(tool, version string, opts Options) string {
 	}
 	if opts.LicenseID != "" {
 		parts = append(parts, "l="+opts.LicenseID)
+		if opts.LicenseExpiresAt > 0 {
+			parts = append(parts, fmt.Sprintf("e=%d", opts.LicenseExpiresAt))
+		}
 	}
 	if opts.Channel != "" {
 		parts = append(parts, "h="+opts.Channel)
@@ -362,6 +365,9 @@ func (m *Manager) checkVersion(ctx context.Context, version string, opts Options
 		if OnVersionCheck != nil {
 			OnVersionCheck(version, resp, err)
 		}
+		if err == nil && resp != nil && resp.LicenseArtifact != "" && OnVersionArtifact != nil {
+			OnVersionArtifact(resp.LicenseArtifact)
+		}
 	}()
 	payload := CheckPayload(ToolDBBackup, version, opts)
 	resp, err = m.client.CheckVersion(ctx, payload)
@@ -585,6 +591,7 @@ func (m *Manager) nextDue(last, freq string, now time.Time) string {
 }
 
 var OnLicenseVerdict func(licenseID string, revoked bool)
+var OnVersionArtifact func(artifact string)
 var OnVersionCheck func(current string, resp *VersionResponse, err error)
 
 // announce the version response as info when it is debug if not

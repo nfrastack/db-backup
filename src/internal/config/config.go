@@ -136,9 +136,10 @@ type RestoreConfig struct {
 }
 
 type LicenseConfig struct {
-	File       string `yaml:"file,omitempty"`
-	InstallDir string `yaml:"install_dir,omitempty"`
-	WarnDays   int    `yaml:"warn_days,omitempty"`
+	File        string `yaml:"file,omitempty"`
+	InstallDir  string `yaml:"install_dir,omitempty"`
+	WarnDays    int    `yaml:"warn_days,omitempty"`
+	AutoRefresh *bool `yaml:"auto_refresh,omitempty"`
 }
 
 type StateConfig struct {
@@ -1078,6 +1079,7 @@ func (c *Config) resolveJob(job *JobConfig) {
 	if notificationRef != "" && c != nil && c.NotificationProfiles != nil {
 		if prof, ok := c.NotificationProfiles[notificationRef]; ok {
 			nc := prof
+			nc.ProfileName = notificationRef
 			job.NotificationCfg = &nc
 		} else {
 			fmt.Fprintf(os.Stderr, "WARN: notification profile %q not found\n", notificationRef)

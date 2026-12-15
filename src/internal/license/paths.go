@@ -17,6 +17,7 @@ import (
 var pathMu sync.RWMutex
 var forcedFile string
 var stateDir string
+var loadedFromPath string
 
 func CandidatePaths() []string {
 	pathMu.RLock()
@@ -55,12 +56,15 @@ func IsDiscoveryPath(p string) bool {
 }
 
 func Load() (*License, error) {
+	pathMu.Lock()
+	loadedFromPath = ""
+	pathMu.Unlock()
 	for _, p := range CandidatePaths() {
 		raw, err := resolveLicenseValue(p, 0)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
-			}
+		}
 			return nil, err
 		}
 		if raw == "" {
@@ -72,11 +76,80 @@ func Load() (*License, error) {
 		}
 		lic, err := Parse(raw)
 		if err == nil {
+			recordLoadedFrom(p)
+			if cached := cachedRefresh(); cached != nil &&
+				cached.LicenseID == lic.LicenseID && newerThan(cached, lic) {
+				recordLoadedFrom(RefreshCachePath())
+				return cached, nil
+			}
 			return lic, nil
 		}
 		return nil, err
 	}
 	return nil, nil
+}
+
+func newerThan(a, b *License) bool {
+	ae, aok := a.ExpiryTime()
+	be, bok := b.ExpiryTime()
+	return aok && bok && ae.After(be)
+}
+
+func recordLoadedFrom(p string) {
+	isFile := false
+	if strings.HasPrefix(p, "file://") {
+		p = p[len("file://"):]
+		isFile = true
+	} else if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		isFile = true
+	}
+	if !isFile {
+		return
+	}
+	pathMu.Lock()
+	loadedFromPath = p
+	pathMu.Unlock()
+}
+
+func LoadedFrom() string {
+	pathMu.RLock()
+	defer pathMu.RUnlock()
+	return loadedFromPath
+}
+
+const refreshCacheName = "license-refreshed.lic"
+
+func RefreshCachePath() string {
+	if StateDir() == "" {
+		return ""
+	}
+	return filepath.Join(StateDir(), refreshCacheName)
+}
+
+func ClearRefreshCache() {
+	if p := RefreshCachePath(); p != "" {
+		_ = os.Remove(p)
+	}
+}
+
+func cachedRefresh() *License {
+	p := RefreshCachePath()
+	if p == "" {
+		return nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	raw, err := NormalizeArtifact(string(b))
+	if err != nil {
+		return nil
+	}
+	lic, err := Parse(raw)
+	if err != nil {
+		return nil
+	}
+	return lic
 }
 
 func SetLicenseFile(path string) {

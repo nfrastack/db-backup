@@ -29,6 +29,7 @@ type Options struct {
 	Version      string
 	ImageVersion string // parsed from /container/build/build.log when container
 	LicenseID    string // attached to reports so usage per license is measurable
+	LicenseExpiresAt int64
 	Channel      string // stable | beta | edge
 	GitCommit    string // short sha this binary was built from
 	Runtime      RuntimeInfo

@@ -35,6 +35,7 @@
        - retry and replay (supporter)
        - routing (supporter)
      - bump sv schema to 6
+     - auto license upgrade to support zero downtime license upgrades (supporter)
 
 ## 5.2.0 2026-12-13 <code at nfrastack dot com>
 

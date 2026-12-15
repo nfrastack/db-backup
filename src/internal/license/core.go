@@ -46,10 +46,17 @@ type LicenseLimits struct {
 	MaxInstances int `json:"max_instances,omitempty"`
 }
 
+type LicenseExtension struct {
+	At     string `json:"at"`
+	Days   int    `json:"days"`
+	Reason string `json:"reason"`
+}
+
 type License struct {
 	Contacts     []LicenseContact `json:"contacts,omitempty"`
 	Customer     Customer         `json:"customer"`
 	ExpiresAt    string           `json:"expires_at"`
+	Extensions   []LicenseExtension `json:"extensions,omitempty"`
 	Features     []string         `json:"features"`
 	Format       int              `json:"format"`
 	IssuedAt     string           `json:"issued_at"`
