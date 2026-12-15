@@ -194,9 +194,29 @@ func smtpMessage(cfg *config.SMTPConfig, item journal.Notification, recipients [
 		subject = cleanSMTPField("db-backup [" + strings.TrimSpace(payload.Host) + "]: " + item.JobName + " " + status)
 	}
 	community := license.Edition() == "community"
+	isDigest := item.Type == journal.EventDigestReady
+	var digestCount, digestProblems int
+	if isDigest {
+		var meta struct {
+			Count    int `json:"count"`
+			Problems int `json:"problems"`
+		}
+		_ = json.Unmarshal([]byte(item.PayloadJSON), &meta)
+		digestCount, digestProblems = meta.Count, meta.Problems
+	}
 	var body strings.Builder
-	fmt.Fprintf(&body, "Job: %s\n", cleanSMTPField(item.JobName))
-	fmt.Fprintf(&body, "Event: %s\n", cleanSMTPField(item.Type))
+	if isDigest {
+		if digestCount == 0 {
+			fmt.Fprintf(&body, "Digest: no new events\n")
+		} else if digestProblems > 0 {
+			fmt.Fprintf(&body, "Digest: %d events, %d failed\n", digestCount, digestProblems)
+		} else {
+			fmt.Fprintf(&body, "Digest: %d events, all succeeded\n", digestCount)
+		}
+	} else {
+		fmt.Fprintf(&body, "Job: %s\n", cleanSMTPField(item.JobName))
+		fmt.Fprintf(&body, "Event: %s\n", cleanSMTPField(item.Type))
+	}
 	if !community && item.RunID != "" {
 		fmt.Fprintf(&body, "Run: %s\n", cleanSMTPField(item.RunID))
 	}
@@ -206,15 +226,19 @@ func smtpMessage(cfg *config.SMTPConfig, item journal.Notification, recipients [
 	if !item.OccurredAt.IsZero() {
 		fmt.Fprintf(&body, "Time: %s\n", cleanSMTPField(item.OccurredAt.Local().Format("2006-01-02 15:04:05 MST")))
 	}
-	if payload.Test && payload.Profile != "" {
-		fmt.Fprintf(&  body, "Profile: %s (smtp)\n", cleanSMTPField(payload.Profile))
+	if payload.Test && !isDigest && payload.Profile != "" {
+		fmt.Fprintf(&body, "Profile: %s (smtp)\n", cleanSMTPField(payload.Profile))
 	}
 	if payload.Host != "" {
 		fmt.Fprintf(&body, "Host: %s\n", cleanSMTPField(payload.Host))
 	}
 	if !community {
 		if payload.Message != "" {
-			fmt.Fprintf(&body, "Error: %s\n", cleanSMTPField(payload.Message))
+			if isDigest {
+				fmt.Fprintf(&body, "\n%s\n", cleanSMTPField(payload.Message))
+			} else {
+				fmt.Fprintf(&body, "Error: %s\n", cleanSMTPField(payload.Message))
+			}
 		} else if payload.Category != "" {
 			fmt.Fprintf(&body, "Error category: %s\n", cleanSMTPField(payload.Category))
 		}
@@ -235,7 +259,6 @@ func smtpMessage(cfg *config.SMTPConfig, item journal.Notification, recipients [
 		body.String() + "\r\n"
 	return []byte(message)
 }
-
 
 func cleanSMTPField(value string) string {
 	value = strings.Map(func(r rune) rune {
