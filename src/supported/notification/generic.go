@@ -19,9 +19,10 @@ import (
 	"net/url"
 	"strings"
 	"text/template"
-	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
+	core "github.com/nfrastack/db-backup/internal/notification"
+	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/journal"
 )
 
@@ -99,18 +100,55 @@ func notificationTemplateData(item journal.Notification) map[string]any {
 	if json.Unmarshal([]byte(item.PayloadJSON), &payload) != nil {
 		payload = map[string]any{}
 	}
+	community := license.Edition() == "community"
 	text := "db-backup: " + item.JobName + " " + item.Status
-	if item.RunID != "" {
-		text += "\nRun: " + item.RunID
+	isTest, _ := payload["test"].(bool)
+	job := item.JobName
+	if !community && item.Engine != "" {
+		job += " (" + item.Engine + ")"
+	}
+	text += "\nJob: " + job
+	text += "\nEvent: " + item.Type
+	if !community {
+		if item.RunID != "" {
+			text += "\nRun: " + item.RunID
+		}
+		if item.TaskName != "" {
+			text += "\nTask: " + item.TaskName
+		}
 	}
 	if !item.OccurredAt.IsZero() {
-		text += "\nTime: " + item.OccurredAt.Format(time.RFC3339)
+		text += "\nTime: " + item.OccurredAt.Local().Format("2006-01-02 15:04:05 MST")
 	}
-	if item.TaskName != "" {
-		text += "\nTask: " + item.TaskName
+	if isTest {
+		if name, ok := payload["profile"].(string); ok && name != "" {
+			channel := item.Channel
+			if channel != "" {
+				text += "\nProfile: " + name + " (" + channel + ")"
+			} else {
+				text += "\nProfile: " + name
+			}
+		}
 	}
-	if message, ok := payload["message"].(string); ok && message != "" {
-		text += "\nError: " + message
+	if host, ok := payload["host"].(string); ok && host != "" {
+		text += "\nHost: " + host
+	}
+	if !community {
+		if message, ok := payload["message"].(string); ok && message != "" {
+			text += "\n\nError: " + message
+		} else if category, ok := payload["category"].(string); ok && category != "" {
+			text += "\nCategory: " + category
+		}
+	}
+	if isTest {
+		if item.Channel != "" {
+			text += "\n\nThis is a test delivery of the " + item.Channel + " notification backend."
+		} else {
+			text += "\n\nThis is a test delivery - no backup was run."
+		}
+	}
+	if trailer := core.TrailerText(isTest); trailer != "" {
+		text += "\n\n" + trailer
 	}
 	return map[string]any{
 		"EventID": item.EventKey, "Type": item.Type, "OccurredAt": item.OccurredAt,

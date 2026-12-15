@@ -22,6 +22,8 @@ import (
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/database/common"
+	core "github.com/nfrastack/db-backup/internal/notification"
+	"github.com/nfrastack/db-backup/internal/log"
 	"gopkg.in/yaml.v3"
 )
 
@@ -122,17 +124,50 @@ func validateNotificationIP(ip net.IP) error {
 }
 
 func performHTTPRequest(ctx context.Context, client *http.Client, req *http.Request) error {
-	resp, err := client.Do(req)
+	started := time.Now()
+	safeURL := req.URL.String()
+	if parsed, err := url.Parse(req.URL.String()); err == nil {
+		parsed.RawQuery = ""
+		parsed.ForceQuery = false
+		safeURL = parsed.String()
+	}
+	base := []any{"method", req.Method, "url", safeURL}
+	var trace *core.HTTPTrace
+	if core.TraceEnabled() {
+		var tctx context.Context
+		tctx, trace = core.TraceContext(ctx)
+		ctx = tctx
+	}
+	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {
+		fields := append(append([]any{}, base...), "duration_ms", time.Since(started).Milliseconds())
+		fields = append(fields, traceFields(trace)...)
 		if urlErr, ok := err.(*url.Error); ok {
+			fields = append(fields, "error", urlErr.Err.Error())
+			log.Trace("notifications", "delivery request failed", fields...)
 			return errors.New(urlErr.Err.Error())
 		}
+		fields = append(fields, "error", err.Error())
+		log.Trace("notifications", "delivery request failed", fields...)
 		return err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fields := append(append([]any{}, base...), "status", resp.StatusCode)
+		fields = append(fields, traceFields(trace)...)
+		log.Trace("notifications", "delivery request rejected", fields...)
 		return fmt.Errorf("notification endpoint returned %s", resp.Status)
 	}
+	fields := append(append([]any{}, base...), "status", resp.StatusCode)
+	fields = append(fields, traceFields(trace)...)
+	log.Trace("notifications", "delivery request ok", fields...)
 	return nil
+}
+
+func traceFields(trace *core.HTTPTrace) []any {
+	if trace == nil {
+		return nil
+	}
+	return trace.Fields()
 }

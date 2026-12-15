@@ -110,6 +110,7 @@ func cmdNotificationsTest(args []string) int {
 	}
 	journalCfg := globalJournalConfig
 	journalCfg.StateDir = *stateDir
+	profile.ProfileName = name
 	if *destination != "" {
 		if err := notification.TestDestination(context.Background(), journalCfg, &profile, *destination); err != nil {
 			fmt.Fprintf(os.Stderr, "ERROR: notifications test: %v\n", err)

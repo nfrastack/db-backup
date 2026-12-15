@@ -1,41 +1,40 @@
 ## 5.3.0dev
 
    ### Added
-     - add notifications
-       - add webhook support
-       - add smtp support
-       - add supporter notification provider registry and named destinations
-       - add supporter generic http notification provider
-       - add supporter gotify notification provider
-       - add supporter discord notification provider
-       - add supporter mattermost notification provider
-       - add supporter telegram notification provider
-       - add supporter teams notification provider
-       - add supporter ntfy notification provider
-       - add supporter rocketchat notification provider
-       - add supporter zulip notification provider
-       - add supporter uptime kuma monitor provider
-       - add supporter apprise api notification provider
-       - notification destination filters (supporter)
-       - add notification decision audit journal
-       - notification routing (supporter)
-       - notification quiet hours (supporter)
-       - notification deduplication (supporter)
-       - notification cooldowns (supporter)
-       - notification rate limits (supporter)
-       - notification digest scheduling (supporter)
-       - digest send conditions (supporter)
-       - custom digest templates (supporter)
-       - notification retry and replay (supporter)
-       - notification destination muting (supporter)
-       - notification destination testing
-       - notification history filters
+     - add notification registry providers and named destinations
+       - apprise provider (supporter)
+       - discord provider (supporter)
+       - generic http provider (supporter)
+       - gotify provider (supporter)
+       - matrix provider (supporter)
+       - mattermost provider (supporter)
+       - ntfy provider (supporter)
+       - rocketchat provider (supporter)
+       - smtp provider
+       - teams provider (supporter)
+       - telegram provider (supporter)
+       - uptime kuma monitor provider (supporter)
+       - webhook provider
+       - zulip provider (supporter)
+     - notification features
        - artifact lifecycle notifications (supporter)
-       - notification profile muting
-       - notification message templates (supporter)
-       - community email notification branding
-       - bump usage stats schema to version 6
-     - add --columns to journal, status, versions, trace, and artifact export for choosing which text columns are shown
+       - cooldowns (supporter)
+       - custom digest templates (supporter)
+       - decision audit journal
+       - deduplication (supporter)
+       - destination filters (supporter)
+       - destination muting (supporter)
+       - destination testing
+       - digest scheduling (supporter)
+       - digest send conditions (supporter)
+       - history filters
+       - message templates (supporter)
+       - profile muting
+       - quiet hours (supporter)
+       - rate limits (supporter)
+       - retry and replay (supporter)
+       - routing (supporter)
+     - bump sv schema to 6
 
 ## 5.2.0 2026-12-13 <code at nfrastack dot com>
 

@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strings"
@@ -70,7 +71,23 @@ func (matrixProvider) Send(ctx context.Context, cfg map[string]any, item journal
 		url.PathEscape(room) + "/send/m.room.message/" + url.PathEscape(item.EventKey)
 	query := url.Values{}
 	query.Set("access_token", token)
-	body, err := json.Marshal(map[string]string{"msgtype": "m.text", "body": text})
+	var formatted strings.Builder
+	parts := strings.SplitN(text, "\n", 2)
+	formatted.WriteString("<strong>" + html.EscapeString(parts[0]) + "</strong>")
+	if len(parts) > 1 {
+		for _, line := range strings.Split(parts[1], "\n") {
+			if line == "" {
+				formatted.WriteString("<br><br>")
+				continue
+			}
+			if rest, ok := strings.CutPrefix(line, "Error: "); ok {
+				formatted.WriteString("<br>Error: <code>" + html.EscapeString(rest) + "</code>")
+				continue
+			}
+			formatted.WriteString("<br>" + html.EscapeString(line))
+		}
+	}
+	body, err := json.Marshal(map[string]string{"msgtype": "m.notice", "body": text, "format": "org.matrix.custom.html", "formatted_body": formatted.String()})
 	if err != nil {
 		return fmt.Errorf("marshal matrix message: %w", err)
 	}

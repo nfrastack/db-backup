@@ -68,6 +68,11 @@ func (ntfyProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	if err != nil {
 		return err
 	}
+	if i := strings.Index(text, "\n"); i >= 0 {
+		text = "**" + text[:i] + "**" + text[i:]
+	} else {
+		text = "**" + text + "**"
+	}
 	endpoint := strings.TrimRight(parsed.String(), "/") + "/" + url.PathEscape(decoded.Topic)
 	body := []byte(text)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -76,6 +81,7 @@ func (ntfyProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=UTF-8")
 	req.Header.Set("Title", title)
+	req.Header.Set("Markdown", "true")
 	req.Header.Set("User-Agent", "db-backup-notification/1")
 	if decoded.Priority > 0 {
 		req.Header.Set("Priority", strconv.Itoa(decoded.Priority))

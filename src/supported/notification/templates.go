@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"text/template"
 
+	core "github.com/nfrastack/db-backup/internal/notification"
 	"github.com/nfrastack/db-backup/internal/journal"
 )
 
@@ -59,5 +60,13 @@ func destinationText(cfg map[string]any, item journal.Notification) (string, err
 	if err := messageTemplate.Execute(&rendered, data); err != nil {
 		return "", fmt.Errorf("render destination template: %w", err)
 	}
-	return rendered.String(), nil
+	text := rendered.String()
+	var testFlag struct {
+		Test bool `json:"test"`
+	}
+	_ = json.Unmarshal([]byte(item.PayloadJSON), &testFlag)
+	if trailer := core.TrailerText(testFlag.Test); trailer != "" {
+		text += "\n\n" + trailer
+	}
+	return text, nil
 }

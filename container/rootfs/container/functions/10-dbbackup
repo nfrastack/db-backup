@@ -105,6 +105,96 @@ dbbackup_boot_config() {
     dbbackup_generate_helpers
 }
 
+_dbbackup_generate_notification_profile() {
+    local profile="$1" config="$2"
+    export DBB_V="${profile}"
+    if yq -e '.profiles.notifications[strenv(DBB_V)] != null' "${config}" >/dev/null 2>&1; then
+        return 0
+    fi
+    local events webhook_url webhook_secret
+    local smtp_host smtp_port smtp_user smtp_pass smtp_from smtp_to smtp_tls
+    local ntfy_url ntfy_topic ntfy_token
+    local matrix_url matrix_room matrix_token
+    events="$(_dbbackup_getv "01" NOTIFICATIONS_EVENTS "")"
+    webhook_url="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_URL "")"
+    webhook_secret="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_SECRET "")"
+    smtp_host="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_HOST "")"
+    smtp_port="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_PORT "")"
+    smtp_user="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_USERNAME "")"
+    smtp_pass="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_PASSWORD "")"
+    smtp_from="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_FROM "")"
+    smtp_to="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_TO "")"
+    smtp_tls="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_TLS "")"
+    ntfy_url="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_URL "")"
+    ntfy_topic="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_TOPIC "")"
+    ntfy_token="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_TOKEN "")"
+    matrix_url="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_URL "")"
+    matrix_room="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_ROOM "")"
+    matrix_token="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_TOKEN "")"
+    if [ -z "${webhook_url}${smtp_host}${ntfy_url}${matrix_url}" ]; then
+        return 1
+    fi
+    yq -i '.profiles.notifications[strenv(DBB_V)] = {}' "${config}"
+    if [ -n "${events}" ]; then
+        export DBB_EVENTS="$(printf '%s' "${events}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd, -)"
+        yq -i '.profiles.notifications[strenv(DBB_V)].events = (strenv(DBB_EVENTS) | split(","))' "${config}"
+    fi
+    if [ -n "${webhook_url}" ]; then
+        export DBB_WEBHOOK_URL="${webhook_url}"
+        yq -i '.profiles.notifications[strenv(DBB_V)].webhook = {"url": strenv(DBB_WEBHOOK_URL)}' "${config}"
+        if [ -n "${webhook_secret}" ]; then
+            export DBB_WEBHOOK_SECRET="${webhook_secret}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].webhook.secret = strenv(DBB_WEBHOOK_SECRET)' "${config}"
+        fi
+    fi
+    if [ -n "${smtp_host}" ]; then
+        export DBB_SMTP_HOST="${smtp_host}"
+        yq -i '.profiles.notifications[strenv(DBB_V)].smtp = {"host": strenv(DBB_SMTP_HOST)}' "${config}"
+        if [ -n "${smtp_port}" ]; then
+            export DBB_SMTP_PORT="${smtp_port}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].smtp.port = (strenv(DBB_SMTP_PORT) | tonumber)' "${config}"
+        fi
+        for pair in "username:${smtp_user}" "password:${smtp_pass}" "from:${smtp_from}" "tls:${smtp_tls}"; do
+            key="${pair%%:*}"
+            val="${pair#*:}"
+            if [ -n "${val}" ]; then
+                export DBB_SMTP_VAL="${val}" DBB_SMTP_KEY="${key}"
+                yq -i '.profiles.notifications[strenv(DBB_V)].smtp[strenv(DBB_SMTP_KEY)] = strenv(DBB_SMTP_VAL)' "${config}"
+            fi
+        done
+        if [ -n "${smtp_to}" ]; then
+            export DBB_SMTP_TO="$(printf '%s' "${smtp_to}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd, -)"
+            yq -i '.profiles.notifications[strenv(DBB_V)].smtp.to = (strenv(DBB_SMTP_TO) | split(","))' "${config}"
+        fi
+    fi
+    if [ -n "${ntfy_url}" ]; then
+        export DBB_NTFY_URL="${ntfy_url}"
+        yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy = {"type": "ntfy", "url": strenv(DBB_NTFY_URL)}' "${config}"
+        if [ -n "${ntfy_topic}" ]; then
+            export DBB_NTFY_TOPIC="${ntfy_topic}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.topic = strenv(DBB_NTFY_TOPIC)' "${config}"
+        fi
+        if [ -n "${ntfy_token}" ]; then
+            export DBB_NTFY_TOKEN="${ntfy_token}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.token = strenv(DBB_NTFY_TOKEN)' "${config}"
+        fi
+    fi
+    if [ -n "${matrix_url}" ]; then
+        export DBB_MATRIX_URL="${matrix_url}"
+        yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix = {"type": "matrix", "url": strenv(DBB_MATRIX_URL)}' "${config}"
+        if [ -n "${matrix_room}" ]; then
+            export DBB_MATRIX_ROOM="${matrix_room}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix.room = strenv(DBB_MATRIX_ROOM)' "${config}"
+        fi
+        if [ -n "${matrix_token}" ]; then
+            export DBB_MATRIX_TOKEN="${matrix_token}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix.token = strenv(DBB_MATRIX_TOKEN)' "${config}"
+        fi
+    fi
+    print_info "notification profile '${profile}' built from environment"
+    return 0
+}
+
 dbbackup_generate_configuration() {
     if [ "${SETUP_TYPE,,}" = "manual" ]; then
         print_info "SETUP_TYPE=MANUAL - skipping automatic environment variable configuration"
@@ -119,8 +209,10 @@ dbbackup_generate_configuration() {
             [ -n "${notification_profile}" ] || continue
             export DBB_V="${notification_profile}"
             if ! yq -e '.profiles.notifications[strenv(DBB_V)] != null' "${CONFIG_PATH%/}/${CONFIG_FILE}" >/dev/null 2>&1; then
-                print_error "notification profile '${notification_profile}' not found"
-                exit 1
+                if ! _dbbackup_generate_notification_profile "${notification_profile}" "${CONFIG_PATH%/}/${CONFIG_FILE}"; then
+                    print_error "notification profile '${notification_profile}' not found"
+                    exit 1
+                fi
             fi
         done < <(yq -r '[.defaults.notifications, .jobs[]?.notifications] | map(. // "") | .[]' "${CONFIG_PATH%/}/${CONFIG_FILE}")
         return 0
@@ -171,6 +263,11 @@ dbbackup_generate_configuration() {
         DEFAULT_MAINTENANCE_MEMORY_PURGE DEFAULT_MAINTENANCE_OPTIMIZE DEFAULT_MAINTENANCE_REINDEX DEFAULT_MAINTENANCE_SCHEDULE DEFAULT_MAINTENANCE_VACUUM \
         DEFAULT_NAME_EXCLUDE DEFAULT_ON_STORAGE_FAILURE \
         DEFAULT_NOTIFICATIONS \
+        DEFAULT_NOTIFICATIONS_EVENTS \
+        DEFAULT_NOTIFICATIONS_WEBHOOK_URL DEFAULT_NOTIFICATIONS_WEBHOOK_SECRET \
+        DEFAULT_NOTIFICATIONS_SMTP_HOST DEFAULT_NOTIFICATIONS_SMTP_PORT DEFAULT_NOTIFICATIONS_SMTP_USERNAME DEFAULT_NOTIFICATIONS_SMTP_PASSWORD DEFAULT_NOTIFICATIONS_SMTP_FROM DEFAULT_NOTIFICATIONS_SMTP_TO DEFAULT_NOTIFICATIONS_SMTP_TLS \
+        DEFAULT_NOTIFICATIONS_NTFY_URL DEFAULT_NOTIFICATIONS_NTFY_TOPIC DEFAULT_NOTIFICATIONS_NTFY_TOKEN \
+        DEFAULT_NOTIFICATIONS_MATRIX_URL DEFAULT_NOTIFICATIONS_MATRIX_ROOM DEFAULT_NOTIFICATIONS_MATRIX_TOKEN \
         DEFAULT_POST_COMMAND DEFAULT_PRE_COMMAND DEFAULT_PROGRESS \
         DEFAULT_RETENTION_DAILY DEFAULT_RETENTION_HOURLY DEFAULT_RETENTION_LAST DEFAULT_RETENTION_MONTHLY DEFAULT_RETENTION_WEEKLY DEFAULT_RETENTION_WITHIN DEFAULT_RETENTION_YEARLY \
         DEFAULT_S3_BUCKET DEFAULT_S3_CERT_CA_FILE DEFAULT_S3_CERT_SKIP_VERIFY DEFAULT_S3_HOST DEFAULT_S3_KEY_ID DEFAULT_S3_KEY_SECRET DEFAULT_S3_PATH DEFAULT_S3_PROTOCOL DEFAULT_S3_REGION \
@@ -1801,8 +1898,10 @@ dbbackup_generate_configuration() {
         [ -n "${notification_profile}" ] || continue
         export DBB_V="${notification_profile}"
         if ! yq -e '.profiles.notifications[strenv(DBB_V)] != null' "${CONFIG_FILE_PATH}" >/dev/null 2>&1; then
-            print_error "notification profile '${notification_profile}' not found"
-            exit 1
+            if ! _dbbackup_generate_notification_profile "${notification_profile}" "${CONFIG_FILE_PATH}"; then
+                print_error "notification profile '${notification_profile}' not found"
+                exit 1
+            fi
         fi
     done < <(yq -r '[.defaults.notifications, .jobs[]?.notifications] | map(. // "") | .[]' "${CONFIG_FILE_PATH}")
 
