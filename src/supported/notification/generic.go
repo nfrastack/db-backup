@@ -95,20 +95,47 @@ func (genericHTTPProvider) Send(ctx context.Context, cfg map[string]any, item jo
 	return performHTTPRequest(ctx, client, req)
 }
 
+func toInt(value any) int {
+	switch v := value.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	default:
+		return 0
+	}
+}
+
 func notificationTemplateData(item journal.Notification) map[string]any {
 	payload := map[string]any{}
 	if json.Unmarshal([]byte(item.PayloadJSON), &payload) != nil {
 		payload = map[string]any{}
 	}
 	community := license.Edition() == "community"
+	isDigest := item.Type == journal.EventDigestReady
 	text := "db-backup: " + item.JobName + " " + item.Status
+	if isDigest {
+		count := toInt(payload["count"])
+		problems := toInt(payload["problems"])
+		if count == 0 {
+			text = "Digest: no new events"
+		} else if problems > 0 {
+			text = fmt.Sprintf("Digest: %d events, %d failed", int(count), int(problems))
+		} else {
+			text = fmt.Sprintf("Digest: %d events, all succeeded", int(count))
+		}
+	}
 	isTest, _ := payload["test"].(bool)
 	job := item.JobName
 	if !community && item.Engine != "" {
 		job += " (" + item.Engine + ")"
 	}
-	text += "\nJob: " + job
-	text += "\nEvent: " + item.Type
+	if !isDigest {
+		text += "\nJob: " + job
+		text += "\nEvent: " + item.Type
+	}
 	if !community {
 		if item.RunID != "" {
 			text += "\nRun: " + item.RunID
@@ -120,7 +147,7 @@ func notificationTemplateData(item journal.Notification) map[string]any {
 	if !item.OccurredAt.IsZero() {
 		text += "\nTime: " + item.OccurredAt.Local().Format("2006-01-02 15:04:05 MST")
 	}
-	if isTest {
+	if isTest && !isDigest {
 		if name, ok := payload["profile"].(string); ok && name != "" {
 			channel := item.Channel
 			if channel != "" {
@@ -135,9 +162,17 @@ func notificationTemplateData(item journal.Notification) map[string]any {
 	}
 	if !community {
 		if message, ok := payload["message"].(string); ok && message != "" {
-			text += "\n\nError: " + message
+			if isDigest {
+				text += "\n\n" + message
+			} else {
+				text += "\n\nError: " + message
+			}
 		} else if category, ok := payload["category"].(string); ok && category != "" {
 			text += "\nCategory: " + category
+		}
+	} else if isDigest {
+		if message, ok := payload["message"].(string); ok && message != "" {
+			text += "\n\n" + message
 		}
 	}
 	if isTest {
