@@ -21,9 +21,9 @@ import (
 	"text/template"
 
 	"github.com/nfrastack/db-backup/internal/config"
-	core "github.com/nfrastack/db-backup/internal/notification"
-	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
+	core "github.com/nfrastack/db-backup/internal/notification"
 )
 
 type genericHTTPProvider struct{}
@@ -63,7 +63,7 @@ func (genericHTTPProvider) Send(ctx context.Context, cfg map[string]any, item jo
 		return fmt.Errorf("parse notification body template: %w", err)
 	}
 	var body bytes.Buffer
-	data := notificationTemplateData(item)
+	data := notificationTemplateData(cfg, item)
 	text, err := destinationText(cfg, item)
 	if err != nil {
 		return err
@@ -108,13 +108,8 @@ func toInt(value any) int {
 	}
 }
 
-func notificationTemplateData(item journal.Notification) map[string]any {
-	payload := map[string]any{}
-	if json.Unmarshal([]byte(item.PayloadJSON), &payload) != nil {
-		payload = map[string]any{}
-	}
-	community := license.Edition() == "community"
-	isDigest := item.Type == journal.EventDigestReady
+func communityText(item journal.Notification, payload map[string]any, fields map[string]bool, community, isDigest, isTest bool) string {
+	show := func(key string) bool { return core.FieldShown(fields, key) }
 	text := "db-backup: " + item.JobName + " " + item.Status
 	if isDigest {
 		count := toInt(payload["count"])
@@ -126,8 +121,13 @@ func notificationTemplateData(item journal.Notification) map[string]any {
 		} else {
 			text = fmt.Sprintf("Digest: %d events, all succeeded", int(count))
 		}
+		if count > 0 {
+			text += fmt.Sprintf("\nCollected from %d jobs in %d runs", toInt(payload["jobs"]), toInt(payload["runs"]))
+		}
+		if window := core.FormatWindow(payloadString(payload, "since"), payloadString(payload, "until")); window != "" && show("window") {
+			text += "\nWindow: " + window
+		}
 	}
-	isTest, _ := payload["test"].(bool)
 	job := item.JobName
 	if !community && item.Engine != "" {
 		job += " (" + item.Engine + ")"
@@ -137,18 +137,18 @@ func notificationTemplateData(item journal.Notification) map[string]any {
 		text += "\nEvent: " + item.Type
 	}
 	if !community {
-		if item.RunID != "" {
+		if show("run") && item.RunID != "" {
 			text += "\nRun: " + item.RunID
 		}
-		if item.TaskName != "" {
+		if show("task") && item.TaskName != "" {
 			text += "\nTask: " + item.TaskName
 		}
 	}
-	if !item.OccurredAt.IsZero() {
+	if show("time") && !item.OccurredAt.IsZero() {
 		text += "\nTime: " + item.OccurredAt.Local().Format("2006-01-02 15:04:05 MST")
 	}
 	if isTest && !isDigest {
-		if name, ok := payload["profile"].(string); ok && name != "" {
+		if name, ok := payload["profile"].(string); ok && name != "" && show("profile") {
 			channel := item.Channel
 			if channel != "" {
 				text += "\nProfile: " + name + " (" + channel + ")"
@@ -157,7 +157,7 @@ func notificationTemplateData(item journal.Notification) map[string]any {
 			}
 		}
 	}
-	if host, ok := payload["host"].(string); ok && host != "" {
+	if host, ok := payload["host"].(string); ok && host != "" && show("host") {
 		text += "\nHost: " + host
 	}
 	if !community {
@@ -179,11 +179,167 @@ func notificationTemplateData(item journal.Notification) map[string]any {
 		if item.Channel != "" {
 			text += "\n\nThis is a test delivery of the " + item.Channel + " notification backend."
 		} else {
-			text += "\n\nThis is a test delivery - no backup was run."
+			text += "\n\nThis is a test of the notification backend. No other operations were performed."
 		}
+	}
+	return text
+}
+
+func payloadString(payload map[string]any, key string) string {
+	s, _ := payload[key].(string)
+	return s
+}
+
+func supporterText(item journal.Notification, payload map[string]any, fields map[string]bool, isDigest, isRun, isTest bool) string {
+	show := func(key string) bool { return core.FieldShown(fields, key) }
+	str := func(key string) string {
+		value, _ := payload[key].(string)
+		return value
+	}
+	timed := func(prefix, format string) string {
+		if item.OccurredAt.IsZero() {
+			return ""
+		}
+		return prefix + item.OccurredAt.Local().Format(format)
+	}
+	var text strings.Builder
+	if isDigest {
+		count := toInt(payload["count"])
+		problems := toInt(payload["problems"])
+		if count == 0 {
+			text.WriteString("Backup digest: no new events")
+		} else if problems > 0 {
+			fmt.Fprintf(&text, "Backup digest: %d problems across %d events", problems, count)
+		} else {
+			fmt.Fprintf(&text, "Backup digest: %d events, all succeeded", count)
+		}
+		if count > 0 {
+			fmt.Fprintf(&text, "\nCollected from %d jobs in %d runs", toInt(payload["jobs"]), toInt(payload["runs"]))
+		}
+		if window := core.FormatWindow(payloadString(payload, "since"), payloadString(payload, "until")); window != "" && show("window") {
+			fmt.Fprintf(&text, "\nWindow: %s", window)
+		}
+		if message := str("message"); message != "" && show("summary") {
+			text.WriteString("\n\n" + core.PrefixDigestStatus(message))
+		}
+		if show("time") {
+			text.WriteString(timed("\nSent: ", "2006-01-02 15:04:05 MST"))
+		}
+		return text.String()
+	}
+	if isTest {
+		fmt.Fprintf(&text, "db-backup: %s %s", item.JobName, item.Status)
+		channel := item.Channel
+		if channel == "" {
+			channel = "smtp"
+		}
+		fmt.Fprintf(&text, "\nNotification test via %s", channel)
+		if profile := str("profile"); profile != "" && show("profile") {
+			fmt.Fprintf(&text, "\n\nProfile: %s", profile)
+		}
+		if host := str("host"); host != "" && show("host") {
+			fmt.Fprintf(&text, "\nHost: %s", host)
+		}
+		if show("time") {
+			text.WriteString(timed("\nTime: ", "2006-01-02 15:04:05 MST"))
+		}
+		text.WriteString("\n\nThis is a test of the notification backend. No other operations were performed.")
+		return text.String()
+	}
+	if isRun {
+		fmt.Fprintf(&text, "db-backup: %s %s", item.JobName, item.Status)
+		if show("job") {
+			fmt.Fprintf(&text, "\nJob: %s", item.JobName)
+		}
+		if show("engine") && item.Engine != "" {
+			fmt.Fprintf(&text, "\nEngine: %s", item.Engine)
+		}
+		if show("error") && item.Type == journal.EventRunFailed {
+			if message := str("message"); message != "" {
+				fmt.Fprintf(&text, "\n\nError: %s", message)
+			} else if category := str("category"); category != "" {
+				fmt.Fprintf(&text, "\n\nError category: %s", category)
+			}
+			if task := str("failed_task"); show("failed_task") && task != "" {
+				fmt.Fprintf(&text, "\nFailed task: %s", task)
+				if n := toInt(payload["failed_tasks"]); n > 1 {
+					fmt.Fprintf(&text, " (+%d more failed tasks)", n-1)
+				}
+			}
+		}
+		if show("duration") {
+			if duration := str("duration"); duration != "" {
+				fmt.Fprintf(&text, "\nDuration: %s", duration)
+			}
+		}
+		if show("size") {
+			if size := core.PayloadSize(payload); size > 0 {
+				fmt.Fprintf(&text, "\nSize: %s", core.FormatBytes(size))
+			}
+		}
+		if show("run") && item.RunID != "" {
+			fmt.Fprintf(&text, "\nRun: %s", item.RunID)
+		}
+		if show("host") {
+			if host := str("host"); host != "" {
+				fmt.Fprintf(&text, "\nHost: %s", host)
+			}
+		}
+		if show("time") {
+			text.WriteString(timed("\nTime: ", "2006-01-02 15:04:05 MST"))
+		}
+		return text.String()
+	}
+	fmt.Fprintf(&text, "Job: %s\nEvent: %s", item.JobName, item.Type)
+	if show("run") && item.RunID != "" {
+		fmt.Fprintf(&text, "\nRun: %s", item.RunID)
+	}
+	if show("task") && item.TaskName != "" {
+		fmt.Fprintf(&text, "\nTask: %s", item.TaskName)
+	}
+	if show("time") {
+		text.WriteString(timed("\nTime: ", "2006-01-02 15:04:05 MST"))
+	}
+	if show("host") {
+		if host := str("host"); host != "" {
+			fmt.Fprintf(&text, "\nHost: %s", host)
+		}
+	}
+	if show("error") {
+		if message := str("message"); message != "" {
+			fmt.Fprintf(&text, "\nError: %s", message)
+		} else if category := str("category"); category != "" {
+			fmt.Fprintf(&text, "\nError category: %s", category)
+		}
+	}
+	return text.String()
+}
+
+func notificationTemplateData(cfg map[string]any, item journal.Notification) map[string]any {
+	payload := map[string]any{}
+	if json.Unmarshal([]byte(item.PayloadJSON), &payload) != nil {
+		payload = map[string]any{}
+	}
+	community := license.Edition() == "community"
+	isDigest := item.Type == journal.EventDigestReady
+	isTest, _ := payload["test"].(bool)
+	isRun := item.Type == journal.EventRunSucceeded || item.Type == journal.EventRunFailed
+	fields := core.DestinationFields(cfg)
+	if community {
+		fields = nil
+	}
+	var text string
+	if !community && (isDigest || isRun || isTest) {
+		text = supporterText(item, payload, fields, isDigest, isRun, isTest)
+	} else {
+		text = communityText(item, payload, fields, community, isDigest, isTest)
 	}
 	if trailer := core.TrailerText(isTest); trailer != "" {
 		text += "\n\n" + trailer
+	}
+	if custom, _ := cfg["footer"].(string); strings.TrimSpace(custom) != "" {
+		custom = core.ExpandPlaceholders(strings.TrimSpace(custom), item.Channel, core.PlaceholderData(item, payload))
+		text += "\n\n" + custom
 	}
 	return map[string]any{
 		"EventID": item.EventKey, "Type": item.Type, "OccurredAt": item.OccurredAt,
