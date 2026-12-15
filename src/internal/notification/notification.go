@@ -423,6 +423,26 @@ func cfgTLS(cfg *config.WebhookConfig) *config.TLSConfig {
 }
 
 
+func digestCounts(payload map[string]any) (count, problems int) {
+	switch v := payload["count"].(type) {
+	case int:
+		count = v
+	case int64:
+		count = int(v)
+	case float64:
+		count = int(v)
+	}
+	switch v := payload["problems"].(type) {
+	case int:
+		problems = v
+	case int64:
+		problems = int(v)
+	case float64:
+		problems = int(v)
+	}
+	return count, problems
+}
+
 func trailerForTest(isTest bool) string {
 	if trailer := TrailerText(false); trailer != "" {
 		return trailer
