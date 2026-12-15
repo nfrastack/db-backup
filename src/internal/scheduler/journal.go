@@ -13,6 +13,7 @@ import (
 	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
 	"github.com/nfrastack/db-backup/internal/notification"
+	"github.com/nfrastack/db-backup/internal/scheduler/runner"
 	versionPkg "github.com/nfrastack/db-backup/internal/version"
 )
 
@@ -84,7 +85,12 @@ func (s *Scheduler) finishJournalRun(store *journal.Store, job config.JobConfig,
 		eventType = journal.EventRunFailed
 	}
 	if eventType != "" {
-		if err := notification.EmitRun(context.Background(), s.journalCfg, job, runID, eventType, status, category, message); err != nil {
+		stats := notification.RunStats{}
+		if outcome, ok := runner.TakeOutcome(runID); ok {
+			stats.Bytes = outcome.Bytes
+			stats.RawBytes = outcome.RawBytes
+		}
+		if err := notification.EmitRunResult(context.Background(), s.journalCfg, job, runID, eventType, status, category, message, stats); err != nil {
 			log.Warn("notifications", "run finished event failed", "run_id", runID, "error", err.Error())
 		}
 	}

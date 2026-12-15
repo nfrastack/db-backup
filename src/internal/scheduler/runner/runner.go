@@ -77,6 +77,8 @@ type TaskSink func(TaskEvent)
 type NotificationTaskSink func(config.JobConfig, TaskEvent)
 
 type Outcome struct {
+	JobName     string
+	RunID       string
 	Engine      string
 	Trigger     string
 	Maintenance bool
@@ -150,6 +152,8 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 	defer func() {
 		if outcome != nil {
 			outcome(Outcome{
+				JobName:     job.Name,
+				RunID:       job.RunID,
 				Engine:      job.Type,
 				Trigger:     trigger,
 				Maintenance: job.Maintenance != "",
@@ -1109,6 +1113,36 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 func SetDryRun(v bool) { dryRun.Store(v) }
 
 func SetOutcomeSink(f OutcomeSink) { recordOutcome = f }
+func GetOutcomeSink() OutcomeSink { return recordOutcome }
+
+var outcomeCache sync.Map
+var outcomeCacheOnce sync.Once
+
+func CacheOutcomeSink() {
+	outcomeCacheOnce.Do(func() {
+		prev := GetOutcomeSink()
+		SetOutcomeSink(func(o Outcome) {
+			if o.RunID != "" {
+				outcomeCache.Store(o.RunID, o)
+			}
+			if prev != nil {
+				prev(o)
+			}
+		})
+	})
+}
+
+func TakeOutcome(runID string) (Outcome, bool) {
+	if runID == "" {
+		return Outcome{}, false
+	}
+	value, ok := outcomeCache.LoadAndDelete(runID)
+	if !ok {
+		return Outcome{}, false
+	}
+	outcome, ok := value.(Outcome)
+	return outcome, ok
+}
 
 func SetArtifactSink(f ArtifactSink) { artifactSink = f }
 

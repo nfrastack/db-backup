@@ -300,7 +300,9 @@ func (s *Scheduler) runOnceJobWithTrigger(ctx context.Context, job config.JobCon
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	runner.CacheOutcomeSink()
 	journalStore, journalRunID := s.beginJournalRun(ctx, job, trigger)
+	jobErr := ""
 	defer func() {
 		status := journal.StatusSucceeded
 		category := ""
@@ -314,7 +316,10 @@ func (s *Scheduler) runOnceJobWithTrigger(ctx context.Context, job config.JobCon
 		}
 		message := ""
 		if status == journal.StatusFailed {
-			message = "job failed"
+			message = jobErr
+			if message == "" {
+				message = "job failed"
+			}
 		}
 		s.finishJournalRun(journalStore, job, journalRunID, status, category, message)
 	}()
@@ -355,6 +360,7 @@ func (s *Scheduler) runOnceJobWithTrigger(ctx context.Context, job config.JobCon
 				fields = append(fields, "timing", timingField("total", time.Since(jobStart)))
 			}
 			jlog(log.LevelError, "maintain", job, "job finished", fields...)
+			jobErr = err.Error()
 			return true
 		}
 		fields := []any{"status", "finished"}
@@ -380,6 +386,7 @@ func (s *Scheduler) runOnceJobWithTrigger(ctx context.Context, job config.JobCon
 			fields = append(fields, "timing", timingField("total", time.Since(jobStart)))
 		}
 		jlog(log.LevelError, "backup", job, "job finished", fields...)
+		jobErr = err.Error()
 		return true
 	}
 

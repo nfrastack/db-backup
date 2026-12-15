@@ -83,7 +83,9 @@ func Drain(ctx context.Context, journalCfg journal.Config, resolver ProfileResol
 				handled = false
 			}
 		case "smtp":
-			if profile.SMTP != nil {
+			if _, ok := profile.Destinations[item.DestinationKey]; ok {
+				deliveryErr = deliverProvider(ctx, store, profile, item)
+			} else if profile.SMTP != nil {
 				deliveryErr = deliverSMTP(ctx, store, profile, item)
 			} else {
 				handled = false
@@ -130,6 +132,7 @@ func flushDigests(ctx context.Context, store *journal.Store, resolver Destinatio
 		if err != nil {
 			return err
 		}
+		events = digestRunEvents(events, schedule.tasks)
 		problems := 0
 		for _, event := range events {
 			if event.Status == journal.StatusFailed || event.Severity == "error" || event.Severity == "critical" {
@@ -147,7 +150,7 @@ func flushDigests(ctx context.Context, store *journal.Store, resolver Destinatio
 		if err != nil {
 			return err
 		}
-		eventKey, _, err := store.CreateDigestBatch(ctx, batch.Channel, batch.DestinationKey, now, since, schedule.sendWhen == "always", summary)
+		eventKey, _, err := store.CreateDigestBatch(ctx, batch.Channel, batch.DestinationKey, now, since, schedule.sendWhen == "always", summary, schedule.tasks)
 		if err != nil {
 			return err
 		}
@@ -188,7 +191,7 @@ func renderDigestSummary(cfg map[string]any, events []journal.DigestEvent, since
 		}
 		value := map[string]any{
 			"JobName": event.JobName, "Type": event.EventType, "Severity": event.Severity,
-			"Status": event.Status, "TaskName": event.TaskName, "OccurredAt": event.OccurredAt,
+			"Status": event.Status, "TaskName": event.TaskName, "RunID": event.RunID, "OccurredAt": event.OccurredAt,
 			"Payload": payload, "Category": payload["category"], "Message": payload["message"],
 		}
 		values = append(values, value)
@@ -209,6 +212,7 @@ type digestSchedule struct {
 	interval time.Duration
 	since    string
 	sendWhen string
+	tasks    bool
 }
 
 func configuredDigest(cfg map[string]any) (digestSchedule, bool, error) {
@@ -239,7 +243,29 @@ func configuredDigest(cfg map[string]any) (digestSchedule, bool, error) {
 	default:
 		return digestSchedule{}, false, errors.New("digest send_when must be problems, activity, or always")
 	}
-	return digestSchedule{interval: interval, since: since, sendWhen: sendWhen}, true, nil
+	tasks := true
+	if rawTasks, exists := digest["tasks"]; exists && rawTasks != nil {
+		enabled, ok := rawTasks.(bool)
+		if !ok {
+			return digestSchedule{}, false, errors.New("digest tasks must be true or false")
+		}
+		tasks = enabled
+	}
+	return digestSchedule{interval: interval, since: since, sendWhen: sendWhen, tasks: tasks}, true, nil
+}
+
+// digestRunEvents drops task-level events when a digest is runs-only.
+func digestRunEvents(events []journal.DigestEvent, includeTasks bool) []journal.DigestEvent {
+	if includeTasks {
+		return events
+	}
+	kept := make([]journal.DigestEvent, 0, len(events))
+	for _, event := range events {
+		if event.TaskName == "" {
+			kept = append(kept, event)
+		}
+	}
+	return kept
 }
 
 func digestSince(schedule digestSchedule, state journal.DigestState, now time.Time) time.Time {
@@ -264,19 +290,19 @@ func digestSince(schedule digestSchedule, state journal.DigestState, now time.Ti
 }
 
 type DigestPreview struct {
-	Profile       string
-	Channel       string
-	Destination   string
-	Interval      time.Duration
-	Since         string
-	SendWhen      string
-	WindowStart   time.Time
-	WindowEnd     time.Time
-	EventCount    int
-	ProblemCount  int
-	WillSend      bool
+	Profile        string
+	Channel        string
+	Destination    string
+	Interval       time.Duration
+	Since          string
+	SendWhen       string
+	WindowStart    time.Time
+	WindowEnd      time.Time
+	EventCount     int
+	ProblemCount   int
+	WillSend       bool
 	WillSendReason string
-	Summary       string
+	Summary        string
 }
 
 func PreviewDigests(ctx context.Context, journalCfg journal.Config, profiles []*config.NotificationConfig, destination string) ([]DigestPreview, error) {
@@ -318,6 +344,7 @@ func PreviewDigests(ctx context.Context, journalCfg journal.Config, profiles []*
 			if err != nil {
 				return nil, err
 			}
+			events = digestRunEvents(events, schedule.tasks)
 			problems := 0
 			for _, event := range events {
 				if event.Status == journal.StatusFailed || event.Severity == "error" || event.Severity == "critical" {

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -52,11 +53,26 @@ func Allows(profile *config.NotificationConfig, eventType string) bool {
 }
 
 func EmitRun(ctx context.Context, journalCfg journal.Config, job config.JobConfig, runID, eventType, status, category, message string) error {
+	return EmitRunResult(ctx, journalCfg, job, runID, eventType, status, category, message, RunStats{})
+}
+
+type RunStats struct {
+	Bytes    int64
+	RawBytes int64
+}
+
+func EmitRunResult(ctx context.Context, journalCfg journal.Config, job config.JobConfig, runID, eventType, status, category, message string, stats RunStats) error {
 	if job.NotificationCfg == nil {
 		return nil
 	}
 	severity := "info"
 	payload := map[string]any{}
+	if stats.Bytes > 0 {
+		payload["size_bytes"] = stats.Bytes
+	}
+	if stats.RawBytes > 0 {
+		payload["raw_bytes"] = stats.RawBytes
+	}
 	if eventType == journal.EventRunFailed {
 		severity = "error"
 		if category != "" {
@@ -66,10 +82,169 @@ func EmitRun(ctx context.Context, journalCfg journal.Config, job config.JobConfi
 			payload["message"] = strings.ReplaceAll(strings.TrimSpace(message), "\n", " ")
 		}
 	}
+	enrichRunPayload(ctx, journalCfg, runID, eventType, payload)
 	return Emit(ctx, journalCfg, job.NotificationCfg, journal.NotificationEvent{
 		Key: runID + ":" + strings.TrimPrefix(eventType, "run."), RunID: runID, Type: eventType, Severity: severity,
 		JobName: job.Name, Engine: job.Type, Status: status, Payload: payload, OccurredAt: time.Now().UTC(),
 	})
+}
+
+func enrichRunPayload(ctx context.Context, journalCfg journal.Config, runID, eventType string, payload map[string]any) {
+	if payload == nil || runID == "" {
+		return
+	}
+	switch eventType {
+	case journal.EventRunStarted, journal.EventRunSucceeded, journal.EventRunFailed:
+	default:
+		return
+	}
+	store, err := journal.OpenConfig(journalCfg)
+	if err != nil {
+		return
+	}
+	defer store.Close()
+	if run, err := store.Run(ctx, runID); err == nil {
+		if run.JobRevision != "" {
+			if _, ok := payload["job_revision"]; !ok {
+				revision := run.JobRevision
+				if len(revision) > 8 {
+					revision = revision[:8]
+				}
+				payload["job_revision"] = revision
+			}
+		}
+		if !run.StartedAt.IsZero() && !run.FinishedAt.IsZero() && run.FinishedAt.After(run.StartedAt) {
+			payload["duration"] = formatRunDuration(run.FinishedAt.Sub(run.StartedAt))
+		}
+		if _, ok := payload["message"]; !ok && run.ErrorMessage != "" {
+			payload["message"] = run.ErrorMessage
+		}
+		if _, ok := payload["category"]; !ok && run.ErrorCategory != "" {
+			payload["category"] = run.ErrorCategory
+		}
+	}
+	if eventType != journal.EventRunFailed {
+		return
+	}
+	tasks, err := store.FailedTaskEvents(ctx, runID)
+	if err != nil || len(tasks) == 0 {
+		return
+	}
+	first := tasks[0]
+	if first.TaskName != "" {
+		payload["failed_task"] = first.TaskName
+	}
+	if _, ok := payload["message"]; !ok && first.Message != "" {
+		payload["message"] = first.Message
+	} else if _, ok := payload["category"]; !ok && first.Category != "" {
+		payload["category"] = first.Category
+	}
+	if len(tasks) > 1 {
+		payload["failed_tasks"] = len(tasks)
+	}
+}
+
+func formatRunDuration(d time.Duration) string {
+	if d < time.Second {
+		ms := int(d.Milliseconds())
+		if ms < 1 {
+			ms = 1
+		}
+		return fmt.Sprintf("%dms", ms)
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm%ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
+}
+
+func FieldShown(fields map[string]bool, key string) bool {
+	if fields == nil {
+		return true
+	}
+	if enabled, ok := fields[key]; ok {
+		return enabled
+	}
+	return true
+}
+
+func DestinationFields(cfg map[string]any) map[string]bool {
+	raw, ok := cfg["fields"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]bool, len(raw))
+	for key, value := range raw {
+		enabled, ok := value.(bool)
+		if !ok {
+			continue
+		}
+		out[key] = enabled
+	}
+	return out
+}
+
+func FormatBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d bytes", n)
+	}
+	if n < 1024*1024 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	}
+	if n < 1024*1024*1024 {
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	}
+	return fmt.Sprintf("%.1f GB", float64(n)/(1024*1024*1024))
+}
+
+func PrefixDigestStatus(summary string) string {
+	failedJob := regexp.MustCompile(`\d+ (run|task)s? failed`)
+	lines := strings.Split(summary, "\n")
+	for i, line := range lines {
+		if line == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "[") {
+			continue
+		}
+		if failedJob.MatchString(line) {
+			lines[i] = "[FAIL] " + line
+		} else {
+			lines[i] = "[OK] " + line
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func FormatWindow(since, until string) string {
+	if since == "" || until == "" {
+		return ""
+	}
+	start, err := time.Parse(time.RFC3339, since)
+	if err != nil {
+		return ""
+	}
+	end, err := time.Parse(time.RFC3339, until)
+	if err != nil {
+		return ""
+	}
+	const layout = "2006-01-02 15:04 MST"
+	if start.Format("2006-01-02") == end.Format("2006-01-02") {
+		return start.Local().Format("2006-01-02 15:04") + " to " + end.Local().Format("15:04 MST")
+	}
+	return start.Local().Format(layout) + " to " + end.Local().Format(layout)
+}
+
+func PayloadSize(payload map[string]any) int64 {
+	switch v := payload["size_bytes"].(type) {
+	case int:
+		return int64(v)
+	case int64:
+		return v
+	case float64:
+		return int64(v)
+	}
+	return 0
 }
 
 func Emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent) error {
@@ -137,7 +312,7 @@ func testNotificationEvent(failed bool) journal.NotificationEvent {
 		event.Type = journal.EventRunFailed
 		event.Severity = "error"
 		event.Status = journal.StatusFailed
-		event.Payload = map[string]any{"test": true, "message": "synthetic failure for preview", "category": "test"}
+		event.Payload = map[string]any{"test": true, "message": "test failure for preview", "category": "test"}
 	}
 	return event
 }
@@ -290,7 +465,11 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 			case "webhook":
 				deliveryErr = deliverWebhook(ctx, store, profile, item)
 			case "smtp":
-				deliveryErr = deliverSMTP(ctx, store, profile, item)
+				if _, ok := profile.Destinations[item.DestinationKey]; ok {
+					deliveryErr = deliverProvider(ctx, store, profile, item)
+				} else {
+					deliveryErr = deliverSMTP(ctx, store, profile, item)
+				}
 			default:
 				deliveryErr = deliverProvider(ctx, store, profile, item)
 			}
@@ -421,7 +600,6 @@ func cfgTLS(cfg *config.WebhookConfig) *config.TLSConfig {
 	}
 	return cfg.TLS
 }
-
 
 func digestCounts(payload map[string]any) (count, problems int) {
 	switch v := payload["count"].(type) {

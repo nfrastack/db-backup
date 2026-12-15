@@ -1175,6 +1175,7 @@ type digestItem struct {
 	eventType   string
 	status      string
 	taskName    string
+	runID       string
 	payloadJSON string
 	occurredAt  time.Time
 }
@@ -1191,6 +1192,7 @@ type DigestEvent struct {
 	Severity    string
 	Status      string
 	TaskName    string
+	RunID       string
 	PayloadJSON string
 	OccurredAt  time.Time
 }
@@ -1557,7 +1559,7 @@ func (s *Store) DueDigestBatches(ctx context.Context, now time.Time, limit int) 
 }
 
 func (s *Store) DigestEvents(ctx context.Context, channel, destinationKey string, since time.Time) ([]DigestEvent, error) {
-	rows, err := s.query(ctx, `SELECT e.job_name, e.event_type, e.severity, e.status, e.task_name, e.payload_json, e.occurred_at_ns
+	rows, err := s.query(ctx, `SELECT e.job_name, e.event_type, e.severity, e.status, e.task_name, e.run_id, e.payload_json, e.occurred_at_ns
 		FROM notification_digest_items i
 		JOIN notification_events e ON e.id = i.event_id
 		WHERE i.channel = ? AND i.destination_key = ? AND i.digest_event_id IS NULL AND e.occurred_at_ns >= ?
@@ -1570,7 +1572,7 @@ func (s *Store) DigestEvents(ctx context.Context, channel, destinationKey string
 	for rows.Next() {
 		var event DigestEvent
 		var occurredAt int64
-		if err := rows.Scan(&event.JobName, &event.EventType, &event.Severity, &event.Status, &event.TaskName, &event.PayloadJSON, &occurredAt); err != nil {
+		if err := rows.Scan(&event.JobName, &event.EventType, &event.Severity, &event.Status, &event.TaskName, &event.RunID, &event.PayloadJSON, &occurredAt); err != nil {
 			return nil, fmt.Errorf("scan notification digest event: %w", err)
 		}
 		event.OccurredAt = time.Unix(0, occurredAt).UTC()
@@ -1579,13 +1581,52 @@ func (s *Store) DigestEvents(ctx context.Context, channel, destinationKey string
 	return events, rows.Err()
 }
 
-func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey string, now, since time.Time, allowEmpty bool, summary string) (string, int, error) {
+// FailedTaskEvent is a task failure recorded for one run.
+type FailedTaskEvent struct {
+	TaskName   string
+	Category   string
+	Message    string
+	OccurredAt time.Time
+}
+
+// FailedTaskEvents returns task failures for a run, oldest first.
+func (s *Store) FailedTaskEvents(ctx context.Context, runID string) ([]FailedTaskEvent, error) {
+	rows, err := s.query(ctx, `SELECT task_name, payload_json, occurred_at_ns
+		FROM notification_events
+		WHERE run_id = ? AND event_type = 'task.failed'
+		ORDER BY occurred_at_ns`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("list failed task events: %w", err)
+	}
+	defer rows.Close()
+	var events []FailedTaskEvent
+	for rows.Next() {
+		var event FailedTaskEvent
+		var payloadJSON string
+		var occurredAt int64
+		if err := rows.Scan(&event.TaskName, &payloadJSON, &occurredAt); err != nil {
+			return nil, fmt.Errorf("scan failed task event: %w", err)
+		}
+		var payload struct {
+			Category string `json:"category"`
+			Message  string `json:"message"`
+		}
+		_ = json.Unmarshal([]byte(payloadJSON), &payload)
+		event.Category = payload.Category
+		event.Message = payload.Message
+		event.OccurredAt = time.Unix(0, occurredAt).UTC()
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey string, now, since time.Time, allowEmpty bool, summary string, includeTasks bool) (string, int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", 0, fmt.Errorf("begin notification digest batch: %w", err)
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, rebind(s.dialect, `SELECT i.id, e.job_name, e.event_type, e.status, e.task_name, e.payload_json, e.occurred_at_ns
+	rows, err := tx.QueryContext(ctx, rebind(s.dialect, `SELECT i.id, e.job_name, e.event_type, e.status, e.task_name, e.run_id, e.payload_json, e.occurred_at_ns
 		FROM notification_digest_items i
 		JOIN notification_events e ON e.id = i.event_id
 		WHERE i.channel = ? AND i.destination_key = ? AND i.digest_event_id IS NULL
@@ -1597,7 +1638,7 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	for rows.Next() {
 		var item digestItem
 		var occurredAt int64
-		if err := rows.Scan(&item.id, &item.jobName, &item.eventType, &item.status, &item.taskName, &item.payloadJSON, &occurredAt); err != nil {
+		if err := rows.Scan(&item.id, &item.jobName, &item.eventType, &item.status, &item.taskName, &item.runID, &item.payloadJSON, &occurredAt); err != nil {
 			rows.Close()
 			return "", 0, fmt.Errorf("scan notification digest item: %w", err)
 		}
@@ -1614,7 +1655,17 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	if err := rows.Close(); err != nil {
 		return "", 0, err
 	}
-	if len(items) == 0 && !allowEmpty {
+	var shown []digestItem
+	if includeTasks {
+		shown = items
+	} else {
+		for _, item := range items {
+			if item.taskName == "" {
+				shown = append(shown, item)
+			}
+		}
+	}
+	if len(shown) == 0 && !allowEmpty {
 		return "", 0, nil
 	}
 	now = now.UTC()
@@ -1623,19 +1674,31 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 		eventKey = "digest:" + strconv.FormatInt(items[0].id, 10)
 	}
 	problems := 0
-	for _, item := range items {
+	jobs := map[string]bool{}
+	runs := map[string]bool{}
+	for _, item := range shown {
 		if item.status == StatusFailed || item.status == StatusTimedOut {
 			problems++
 		}
-	}
-	if summary == "" {
-		if len(items) == 0 {
-			summary = "No notification events in this window."
-		} else {
-			summary = digestSummary(items)
+		if item.jobName != "" {
+			jobs[item.jobName] = true
+		}
+		if item.runID != "" {
+			runs[item.runID] = true
 		}
 	}
-	payload, err := json.Marshal(map[string]any{"message": summary, "count": len(items), "problems": problems})
+	if summary == "" {
+		if len(shown) == 0 {
+			summary = "No notification events in this window."
+		} else {
+			summary = digestSummary(shown)
+		}
+	}
+	payload, err := json.Marshal(map[string]any{
+		"message": summary, "count": len(shown), "problems": problems,
+		"jobs": len(jobs), "runs": len(runs),
+		"since": since.UTC().Format(time.RFC3339), "until": now.UTC().Format(time.RFC3339),
+	})
 	if err != nil {
 		return "", 0, fmt.Errorf("encode notification digest: %w", err)
 	}
@@ -1693,15 +1756,16 @@ func digestSummary(items []digestItem) string {
 		detail string
 	}
 	type jobStat struct {
-		order    int
-		runs     int
-		runOK    int
-		runFail  int
-		runMsg   string
-		tasks    map[string]taskState
+		order     int
+		runs      int
+		runOK     int
+		runFail   int
+		runMsg    string
+		runFailID string
+		tasks     map[string]taskState
 		taskOrder []string
-		first    time.Time
-		last     time.Time
+		first     time.Time
+		last      time.Time
 	}
 	jobs := map[string]*jobStat{}
 	var order []string
@@ -1732,6 +1796,9 @@ func digestSummary(items []digestItem) string {
 				st.runOK++
 			} else {
 				st.runFail++
+				if st.runFailID == "" {
+					st.runFailID = item.runID
+				}
 				if st.runMsg == "" {
 					st.runMsg = payload.Message
 					if st.runMsg == "" {
@@ -1799,7 +1866,11 @@ func digestSummary(items []digestItem) string {
 		}
 		lines = append(lines, line)
 		if st.runMsg != "" && st.runFail > 0 {
-			lines = append(lines, "  failed: " + oneLine(st.runMsg))
+			failedLine := "  failed: " + oneLine(st.runMsg)
+			if st.runFailID != "" {
+				failedLine += " (run " + st.runFailID + ")"
+			}
+			lines = append(lines, failedLine)
 		}
 		shown := 0
 		for _, task := range st.taskOrder {
@@ -1807,7 +1878,7 @@ func digestSummary(items []digestItem) string {
 			if ts.status != StatusFailed || ts.detail == "" || shown >= 3 {
 				continue
 			}
-			lines = append(lines, "  failed: " + task + " - " + oneLine(ts.detail))
+			lines = append(lines, "  failed: "+task+" - "+oneLine(ts.detail))
 			shown++
 		}
 		if failed > shown {
