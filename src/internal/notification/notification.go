@@ -193,9 +193,9 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 	profileDisabled := profile != nil && profile.Enabled != nil && !*profile.Enabled
 	eventSuppressed := profileDisabled || !force && !Allows(profile, event.Type)
 	if profileDisabled {
-		log.Trace("notifications", "profile disabled", eventLogFields(event)...)
+		log.Debug("notifications", "profile disabled", eventLogFields(event)...)
 	} else if eventSuppressed {
-		log.Trace("notifications", "event filtered", eventLogFields(event)...)
+		log.Debug("notifications", "event filtered", eventLogFields(event)...)
 	}
 	maxAttempts, staleAfter, err := deliveryPolicy(profile)
 	if err != nil {
