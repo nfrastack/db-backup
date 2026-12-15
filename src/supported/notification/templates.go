@@ -38,7 +38,7 @@ func validateDestinationTemplate(cfg map[string]any) error {
 }
 
 func destinationText(cfg map[string]any, item journal.Notification) (string, error) {
-	data := notificationTemplateData(item)
+	data := notificationTemplateData(cfg, item)
 	value, exists := cfg["template"]
 	if !exists || value == nil {
 		return data["Text"].(string), nil
@@ -61,6 +61,9 @@ func destinationText(cfg map[string]any, item journal.Notification) (string, err
 		return "", fmt.Errorf("render destination template: %w", err)
 	}
 	text := rendered.String()
+	if payload, ok := data["Payload"].(map[string]any); ok {
+		text = core.ExpandPlaceholders(text, item.Channel, core.PlaceholderData(item, payload))
+	}
 	var testFlag struct {
 		Test bool `json:"test"`
 	}
