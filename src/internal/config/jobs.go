@@ -137,6 +137,7 @@ type NotificationConfig struct {
 	Destinations map[string]map[string]any   `yaml:"destinations,omitempty"`
 	Routing      map[string]any              `yaml:"routing,omitempty"`
 	Delivery     *NotificationDeliveryConfig `yaml:"delivery,omitempty"`
+	Digest map[string]any `yaml:"digest,omitempty"`
 }
 
 func (c *NotificationConfig) Validate() error {

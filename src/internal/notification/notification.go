@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
@@ -59,6 +60,7 @@ func EmitRun(ctx context.Context, journalCfg journal.Config, job config.JobConfi
 type RunStats struct {
 	Bytes    int64
 	RawBytes int64
+	NextRun string
 }
 
 func EmitRunResult(ctx context.Context, journalCfg journal.Config, job config.JobConfig, runID, eventType, status, category, message string, stats RunStats) error {
@@ -72,6 +74,9 @@ func EmitRunResult(ctx context.Context, journalCfg journal.Config, job config.Jo
 	}
 	if stats.RawBytes > 0 {
 		payload["raw_bytes"] = stats.RawBytes
+	}
+	if stats.NextRun != "" {
+		payload["next_run"] = stats.NextRun
 	}
 	if eventType == journal.EventRunFailed {
 		severity = "error"
@@ -113,7 +118,10 @@ func enrichRunPayload(ctx context.Context, journalCfg journal.Config, runID, eve
 				payload["job_revision"] = revision
 			}
 		}
-		if !run.StartedAt.IsZero() && !run.FinishedAt.IsZero() && run.FinishedAt.After(run.StartedAt) {
+		if !run.StartedAt.IsZero() {
+			payload["started_at"] = run.StartedAt.UTC().Format(time.RFC3339)
+		}
+		if !run.FinishedAt.IsZero() && run.FinishedAt.After(run.StartedAt) {
 			payload["duration"] = formatRunDuration(run.FinishedAt.Sub(run.StartedAt))
 		}
 		if _, ok := payload["message"]; !ok && run.ErrorMessage != "" {
@@ -121,6 +129,16 @@ func enrichRunPayload(ctx context.Context, journalCfg journal.Config, runID, eve
 		}
 		if _, ok := payload["category"]; !ok && run.ErrorCategory != "" {
 			payload["category"] = run.ErrorCategory
+		}
+		if run.Attempt > 0 {
+			if _, ok := payload["attempt"]; !ok {
+				payload["attempt"] = run.Attempt
+			}
+		}
+		if run.Trigger != "" {
+			if _, ok := payload["trigger"]; !ok {
+				payload["trigger"] = run.Trigger
+			}
 		}
 	}
 	if eventType != journal.EventRunFailed {
@@ -287,6 +305,9 @@ func TestDestination(ctx context.Context, journalCfg journal.Config, profile *co
 		if !exists {
 			return fmt.Errorf("notification destination %q is not configured", name)
 		}
+		if SupporterDestinations == nil {
+			return fmt.Errorf("notification destination %q requires a Supporter license", name)
+		}
 		clean := make(map[string]any, len(cfg))
 		for key, value := range cfg {
 			switch key {
@@ -362,6 +383,52 @@ func itemLogFields(item journal.Notification) []any {
 	return fields
 }
 
+var skippedDestinationProfiles = struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}{seen: map[string]bool{}}
+
+func profileDisplayName(profile *config.NotificationConfig) string {
+	if profile != nil && profile.ProfileName != "" {
+		return profile.ProfileName
+	}
+	return "(unnamed)"
+}
+
+var legacyDigestEmitWarned = struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}{seen: map[string]bool{}}
+
+func warnLegacyDigestCommunityEmit(profile *config.NotificationConfig) {
+	name := profileDisplayName(profile)
+	legacyDigestEmitWarned.mu.Lock()
+	defer legacyDigestEmitWarned.mu.Unlock()
+	if legacyDigestEmitWarned.seen[name] {
+		return
+	}
+	legacyDigestEmitWarned.seen[name] = true
+	log.Warn("notifications", "skipping profile digest on community: digests require a Supporter license", "profile", name)
+}
+
+func profileNameOfEmit(profile *config.NotificationConfig) string {
+	return profileDisplayName(profile)
+}
+
+func warnSkippedDestinations(profile *config.NotificationConfig) {
+	name := "(unnamed)"
+	if profile != nil && profile.ProfileName != "" {
+		name = profile.ProfileName
+	}
+	skippedDestinationProfiles.mu.Lock()
+	defer skippedDestinationProfiles.mu.Unlock()
+	if skippedDestinationProfiles.seen[name] {
+		return
+	}
+	skippedDestinationProfiles.seen[name] = true
+	log.Warn("notifications", "skipping supporter-only destinations on community: upgrade for named destinations, routing, and digests", "profile", name)
+}
+
 func emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent, force bool) error {
 	if event.Payload == nil {
 		event.Payload = map[string]any{}
@@ -395,20 +462,30 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 		destinations = append(destinations, journal.NotificationDestination{Channel: "smtp", Key: "smtp", DedupeKey: event.Key + ":smtp"})
 	}
 	var store *journal.Store
+	legacySchedule, legacyConfigured, legacyErr := legacyDigestSchedule(profile)
+	if legacyErr != nil {
+		log.Warn("notifications", "profile digest ignored: invalid digest block", "profile", profileNameOfEmit(profile), "error", legacyErr.Error())
+		legacyConfigured = false
+	}
+	if legacyConfigured && license.Edition() == "community" {
+		warnLegacyDigestCommunityEmit(profile)
+		legacyConfigured = false
+	}
 	if len(profile.Destinations) > 0 {
 		if SupporterDestinations == nil {
-			return errors.New("notification destinations require Supporter")
+			warnSkippedDestinations(profile)
+		} else {
+			store, err = journal.OpenConfig(journalCfg)
+			if err != nil {
+				return err
+			}
+			extra, err := SupporterDestinations(ctx, profile, event, store)
+			if err != nil {
+				store.Close()
+				return err
+			}
+			destinations = append(destinations, extra...)
 		}
-		store, err = journal.OpenConfig(journalCfg)
-		if err != nil {
-			return err
-		}
-		extra, err := SupporterDestinations(ctx, profile, event, store)
-		if err != nil {
-			store.Close()
-			return err
-		}
-		destinations = append(destinations, extra...)
 	}
 	if eventSuppressed {
 		for i := range destinations {
@@ -425,6 +502,31 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 			store.Close()
 		}
 		return nil
+	}
+	if legacyConfigured && digestEligibleEvent(event) {
+		if store == nil {
+			store, err = journal.OpenConfig(journalCfg)
+			if err != nil {
+				return err
+			}
+		}
+		now := time.Now().UTC()
+		for i := range destinations {
+			destination := &destinations[i]
+			var channel string
+			switch {
+			case destination.Channel == "smtp" && destination.Key == "smtp" && profile.SMTP != nil:
+				channel = "smtp"
+			case destination.Channel == "webhook" && destination.Key == "webhook" && profile.Webhook != nil:
+				channel = "webhook"
+			default:
+				continue
+			}
+			if err := store.EnsureDigestState(ctx, channel, destination.Key, now.Add(legacySchedule.interval)); err != nil {
+				return err
+			}
+			destination.Digest = true
+		}
 	}
 	if store == nil {
 		store, err = journal.OpenConfig(journalCfg)

@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
 )
 
@@ -115,9 +117,19 @@ func flushDigests(ctx context.Context, store *journal.Store, resolver Destinatio
 		if profile == nil {
 			continue
 		}
-		schedule, configured, err := configuredDigest(profile.Destinations[batch.DestinationKey])
+		destCfg := profile.Destinations[batch.DestinationKey]
+		schedule, configured, err := configuredDigest(destCfg)
 		if err != nil {
 			return err
+		}
+		if !configured {
+			schedule, configured, err = legacyDigestSchedule(profile)
+			if err != nil {
+				return err
+			}
+			if configured {
+				destCfg = map[string]any{"digest": profile.Digest}
+			}
 		}
 		if !configured {
 			continue
@@ -146,7 +158,7 @@ func flushDigests(ctx context.Context, store *journal.Store, resolver Destinatio
 			}
 			continue
 		}
-		summary, err := renderDigestSummary(profile.Destinations[batch.DestinationKey], events, since, now)
+		summary, err := renderDigestSummary(destCfg, events, since, now)
 		if err != nil {
 			return err
 		}
@@ -268,6 +280,48 @@ func digestRunEvents(events []journal.DigestEvent, includeTasks bool) []journal.
 	return kept
 }
 
+// legacyDigestWarned remembers which profiles already logged the community
+// skip warning for profile-level digests.
+var legacyDigestWarned = struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}{seen: map[string]bool{}}
+
+func warnLegacyDigestCommunity(profile *config.NotificationConfig) {
+	name := "(unnamed)"
+	if profile != nil && profile.ProfileName != "" {
+		name = profile.ProfileName
+	}
+	legacyDigestWarned.mu.Lock()
+	defer legacyDigestWarned.mu.Unlock()
+	if legacyDigestWarned.seen[name] {
+		return
+	}
+	legacyDigestWarned.seen[name] = true
+	log.Warn("notifications", "skipping profile digest on community: digests require a Supporter license", "profile", name)
+}
+
+// legacyDigestSchedule reads the profile-level digest block that covers the
+// legacy webhook and smtp channels. Named destinations use their own blocks.
+func legacyDigestSchedule(profile *config.NotificationConfig) (digestSchedule, bool, error) {
+	if profile == nil || len(profile.Digest) == 0 {
+		return digestSchedule{}, false, nil
+	}
+	return configuredDigest(map[string]any{"digest": profile.Digest})
+}
+
+// digestEligibleEvent mirrors the supporter digest rule in the shared worker
+// so legacy channels hold only non-critical, non-test events for digests.
+func digestEligibleEvent(event journal.NotificationEvent) bool {
+	if event.Severity == "critical" {
+		return false
+	}
+	if test, _ := event.Payload["test"].(bool); test {
+		return false
+	}
+	return true
+}
+
 func digestSince(schedule digestSchedule, state journal.DigestState, now time.Time) time.Time {
 	switch schedule.since {
 	case "last_sent":
@@ -305,6 +359,65 @@ type DigestPreview struct {
 	Summary        string
 }
 
+func previewDigestDestination(ctx context.Context, store *journal.Store, profileName, channel, destination string, cfg map[string]any, now time.Time) (DigestPreview, bool, error) {
+	var empty DigestPreview
+	schedule, configured, err := configuredDigest(cfg)
+	if err != nil {
+		return empty, false, fmt.Errorf("notification destination %q: %w", destination, err)
+	}
+	if !configured {
+		return empty, false, nil
+	}
+	providerType, _ := cfg["type"].(string)
+	if channel != "" {
+		providerType = channel
+	}
+	state, err := store.DigestState(ctx, providerType, destination)
+	if err != nil {
+		return empty, false, err
+	}
+	since := digestSince(schedule, state, now)
+	events, err := store.DigestEvents(ctx, providerType, destination, since)
+	if err != nil {
+		return empty, false, err
+	}
+	events = digestRunEvents(events, schedule.tasks)
+	problems := 0
+	for _, event := range events {
+		if event.Status == journal.StatusFailed || event.Severity == "error" || event.Severity == "critical" {
+			problems++
+		}
+	}
+	willSend := schedule.sendWhen == "always" || schedule.sendWhen == "activity" && len(events) > 0 || schedule.sendWhen == "problems" && problems > 0
+	reason := ""
+	switch {
+	case schedule.sendWhen == "always":
+		reason = "send_when is always"
+	case len(events) == 0:
+		reason = "no events in window"
+	case schedule.sendWhen == "activity" && len(events) > 0:
+		reason = "activity in window"
+	case schedule.sendWhen == "problems" && problems > 0:
+		reason = "problems in window"
+	default:
+		reason = "no problems in window"
+	}
+	summary, err := renderDigestSummary(cfg, events, since, now)
+	if err != nil {
+		return empty, false, fmt.Errorf("notification destination %q: %w", destination, err)
+	}
+	if profileName == "" {
+		profileName = "(unnamed)"
+	}
+	return DigestPreview{
+		Profile: profileName, Channel: providerType, Destination: destination,
+		Interval: schedule.interval, Since: schedule.since, SendWhen: schedule.sendWhen,
+		WindowStart: since, WindowEnd: now,
+		EventCount: len(events), ProblemCount: problems,
+		WillSend: willSend, WillSendReason: reason, Summary: summary,
+	}, true, nil
+}
+
 func PreviewDigests(ctx context.Context, journalCfg journal.Config, profiles []*config.NotificationConfig, destination string) ([]DigestPreview, error) {
 	store, err := journal.OpenConfig(journalCfg)
 	if err != nil {
@@ -313,6 +426,12 @@ func PreviewDigests(ctx context.Context, journalCfg journal.Config, profiles []*
 	defer store.Close()
 	now := time.Now().UTC()
 	var out []DigestPreview
+	profileNameOf := func(profile *config.NotificationConfig) string {
+		if profile != nil && profile.ProfileName != "" {
+			return profile.ProfileName
+		}
+		return "(unnamed)"
+	}
 	for _, profile := range profiles {
 		if profile == nil {
 			continue
@@ -326,60 +445,47 @@ func PreviewDigests(ctx context.Context, journalCfg journal.Config, profiles []*
 			if destination != "" && name != destination {
 				continue
 			}
-			cfg := profile.Destinations[name]
-			schedule, configured, err := configuredDigest(cfg)
+			preview, ok, err := previewDigestDestination(ctx, store, profileNameOf(profile), "", name, profile.Destinations[name], now)
 			if err != nil {
-				return nil, fmt.Errorf("notification destination %q: %w", name, err)
+				return nil, err
 			}
-			if !configured {
+			if ok {
+				out = append(out, preview)
+			}
+		}
+		if license.Edition() == "community" {
+			continue
+		}
+		_, configured, err := legacyDigestSchedule(profile)
+		if err != nil {
+			return nil, err
+		}
+		if !configured {
+			continue
+		}
+		legacy := map[string]string{}
+		if profile.SMTP != nil {
+			legacy["smtp"] = "smtp"
+		}
+		if profile.Webhook != nil {
+			legacy["webhook"] = "webhook"
+		}
+		legacyNames := make([]string, 0, len(legacy))
+		for name := range legacy {
+			legacyNames = append(legacyNames, name)
+		}
+		sort.Strings(legacyNames)
+		for _, name := range legacyNames {
+			if destination != "" && name != destination {
 				continue
 			}
-			providerType, _ := cfg["type"].(string)
-			state, err := store.DigestState(ctx, providerType, name)
+			preview, ok, err := previewDigestDestination(ctx, store, profileNameOf(profile), legacy[name], name, map[string]any{"digest": profile.Digest}, now)
 			if err != nil {
 				return nil, err
 			}
-			since := digestSince(schedule, state, now)
-			events, err := store.DigestEvents(ctx, providerType, name, since)
-			if err != nil {
-				return nil, err
+			if ok {
+				out = append(out, preview)
 			}
-			events = digestRunEvents(events, schedule.tasks)
-			problems := 0
-			for _, event := range events {
-				if event.Status == journal.StatusFailed || event.Severity == "error" || event.Severity == "critical" {
-					problems++
-				}
-			}
-			willSend := schedule.sendWhen == "always" || schedule.sendWhen == "activity" && len(events) > 0 || schedule.sendWhen == "problems" && problems > 0
-			reason := ""
-			switch {
-			case schedule.sendWhen == "always":
-				reason = "send_when is always"
-			case len(events) == 0:
-				reason = "no events in window"
-			case schedule.sendWhen == "activity" && len(events) > 0:
-				reason = "activity in window"
-			case schedule.sendWhen == "problems" && problems > 0:
-				reason = "problems in window"
-			default:
-				reason = "no problems in window"
-			}
-			summary, err := renderDigestSummary(cfg, events, since, now)
-			if err != nil {
-				return nil, fmt.Errorf("notification destination %q: %w", name, err)
-			}
-			profileName := profile.ProfileName
-			if profileName == "" {
-				profileName = "(unnamed)"
-			}
-			out = append(out, DigestPreview{
-				Profile: profileName, Channel: providerType, Destination: name,
-				Interval: schedule.interval, Since: schedule.since, SendWhen: schedule.sendWhen,
-				WindowStart: since, WindowEnd: now,
-				EventCount: len(events), ProblemCount: problems,
-				WillSend: willSend, WillSendReason: reason, Summary: summary,
-			})
 		}
 	}
 	return out, nil
@@ -398,6 +504,27 @@ func InitializeDigestDestinations(ctx context.Context, journalCfg journal.Config
 	for _, profile := range profiles {
 		if profile == nil {
 			continue
+		}
+		if len(profile.Digest) > 0 && license.Edition() == "community" {
+			warnLegacyDigestCommunity(profile)
+		}
+		if len(profile.Digest) > 0 && license.Edition() != "community" {
+			schedule, configured, err := legacyDigestSchedule(profile)
+			if err != nil {
+				return err
+			}
+			if configured {
+				if profile.SMTP != nil {
+					if err := store.EnsureDigestState(ctx, "smtp", "smtp", now.Add(schedule.interval)); err != nil {
+						return err
+					}
+				}
+				if profile.Webhook != nil {
+					if err := store.EnsureDigestState(ctx, "webhook", "webhook", now.Add(schedule.interval)); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		for name, cfg := range profile.Destinations {
 			schedule, configured, err := configuredDigest(cfg)

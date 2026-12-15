@@ -207,6 +207,18 @@ func notificationDestinationResolver(cfg *config.Config) notification.Destinatio
 				}
 			}
 		}
+		for _, job := range cfg.Jobs {
+			profile := job.NotificationCfg
+			if profile == nil {
+				continue
+			}
+			if channel == "smtp" && destinationKey == "smtp" && profile.SMTP != nil && len(profile.Digest) > 0 {
+				return profile
+			}
+			if channel == "webhook" && destinationKey == "webhook" && profile.Webhook != nil && len(profile.Digest) > 0 {
+				return profile
+			}
+		}
 		return nil
 	}
 }

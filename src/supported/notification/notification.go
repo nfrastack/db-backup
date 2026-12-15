@@ -14,11 +14,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/license"
+	"github.com/nfrastack/db-backup/internal/log"
 	core "github.com/nfrastack/db-backup/internal/notification"
 )
 
@@ -59,7 +61,9 @@ func validateNotifications(profile *config.NotificationConfig) error {
 		if err != nil {
 			return fmt.Errorf("notification destination %q: %w", name, err)
 		}
-		if !core.ProviderExists(providerType) {
+		// Community licenses share the same syntax. Unknown providers load
+		// fine; delivery skips supporter-only destinations with a warning.
+		if !core.ProviderExists(providerType) && license.Edition() != "community" {
 			return fmt.Errorf("notification destination %q: unknown provider %q", name, providerType)
 		}
 		if _, err := decodeDestinationFilter(cfg); err != nil {
@@ -95,12 +99,32 @@ func validateNotifications(profile *config.NotificationConfig) error {
 	return nil
 }
 
+var communityLicenseWarned = struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}{seen: map[string]bool{}}
+
+func warnCommunityLicenseOnce(profile *config.NotificationConfig) {
+	name := "(unnamed)"
+	if profile != nil && profile.ProfileName != "" {
+		name = profile.ProfileName
+	}
+	communityLicenseWarned.mu.Lock()
+	defer communityLicenseWarned.mu.Unlock()
+	if communityLicenseWarned.seen[name] {
+		return
+	}
+	communityLicenseWarned.seen[name] = true
+	log.Warn("notifications", "skipping supporter-only destinations: named destinations, routing, and digests require a Supporter license", "profile", name)
+}
+
 func supporterDestinations(ctx context.Context, profile *config.NotificationConfig, event journal.NotificationEvent, store core.DecisionStore) ([]journal.NotificationDestination, error) {
 	if profile == nil || len(profile.Destinations) == 0 {
 		return nil, nil
 	}
 	if err := license.AllowNotifications(); err != nil {
-		return nil, err
+		warnCommunityLicenseOnce(profile)
+		return nil, nil
 	}
 	routing, err := routingForProfile(profile)
 	if err != nil {

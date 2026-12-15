@@ -49,10 +49,19 @@ type Config struct {
 var SupporterResolveRestore = func(c *Config, r *RestoreConfig) error { return nil }
 
 var SupporterValidateNotifications = func(c *NotificationConfig) error {
-	if c != nil && (len(c.Destinations) > 0 || len(c.Routing) > 0) {
-		return fmt.Errorf("notification destinations and routing require Supporter")
-	}
 	if c != nil {
+		for name, cfg := range c.Destinations {
+			if strings.TrimSpace(name) == "" {
+				return fmt.Errorf("notification destination name is required")
+			}
+			if cfg == nil {
+				return fmt.Errorf("notification destination %q is not configured", name)
+			}
+			providerType, _ := cfg["type"].(string)
+			if strings.TrimSpace(providerType) == "" {
+				return fmt.Errorf("notification destination %q requires a type", name)
+			}
+		}
 		for _, eventType := range c.Events {
 			if strings.HasPrefix(eventType, "artifact.") {
 				return fmt.Errorf("artifact notification events require Supporter")
@@ -139,7 +148,7 @@ type LicenseConfig struct {
 	File        string `yaml:"file,omitempty"`
 	InstallDir  string `yaml:"install_dir,omitempty"`
 	WarnDays    int    `yaml:"warn_days,omitempty"`
-	AutoRefresh *bool `yaml:"auto_refresh,omitempty"`
+	AutoRefresh *bool  `yaml:"auto_refresh,omitempty"`
 }
 
 type StateConfig struct {
