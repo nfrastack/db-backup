@@ -60,7 +60,7 @@ func recordJournalNotificationTask(job config.JobConfig, event runner.TaskEvent)
 
 func cmdNotifications(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "ERROR: notifications: expected subcommand test, list, or history")
+		fmt.Fprintln(os.Stderr, "ERROR: notifications: expected subcommand test, list, history, digest, retry, or replay")
 		return 1
 	}
 	switch args[0] {
@@ -70,6 +70,8 @@ func cmdNotifications(args []string) int {
 		return cmdNotificationsList(args[1:])
 	case "history":
 		return cmdNotificationsHistory(args[1:])
+	case "digest":
+		return cmdNotificationsDigest(args[1:])
 	case "retry":
 		return cmdNotificationsRetry(args[1:])
 	case "replay":
@@ -84,7 +86,7 @@ func cmdNotificationsTest(args []string) int {
 	fs := flag.NewFlagSet("notifications test", flag.ExitOnError)
 	profileName := fs.String("profile", "", "Notification profile")
 	destination := fs.String("destination", "", "Test one destination")
-	failed := fs.Bool("fail", false, "Send a synthetic failure instead of a success")
+	failed := fs.Bool("fail", false, "Send a test failure instead of a success")
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	fs.Parse(args)
 	if len(globalConfigPaths) == 0 {
@@ -148,6 +150,69 @@ func cmdNotificationsList(args []string) int {
 	}
 	for _, name := range names {
 		fmt.Fprintln(os.Stdout, name)
+	}
+	return 0
+}
+
+func cmdNotificationsDigest(args []string) int {
+	fs := flag.NewFlagSet("notifications digest", flag.ExitOnError)
+	profileName := fs.String("profile", "", "Notification profile (default: all profiles with digest destinations)")
+	destination := fs.String("destination", "", "Preview one digest destination by name")
+	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
+	fs.Parse(args)
+	if len(globalConfigPaths) == 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: notifications digest: config file required")
+		return 1
+	}
+	cfg, err := config.LoadConfig(globalConfigPaths...)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications digest: %v\n", err)
+		return 1
+	}
+	var profiles []*config.NotificationConfig
+	if *profileName != "" {
+		profile, ok := cfg.NotificationProfiles[*profileName]
+		if !ok {
+			fmt.Fprintf(os.Stderr, "ERROR: notifications digest: profile %q not found\n", *profileName)
+			return 1
+		}
+		profile.ProfileName = *profileName
+		profiles = append(profiles, &profile)
+	} else {
+		names := make([]string, 0, len(cfg.NotificationProfiles))
+		for name := range cfg.NotificationProfiles {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			profile := cfg.NotificationProfiles[name]
+			profile.ProfileName = name
+			profiles = append(profiles, &profile)
+		}
+	}
+	journalCfg := globalJournalConfig
+	journalCfg.StateDir = *stateDir
+	previews, err := notification.PreviewDigests(context.Background(), journalCfg, profiles, *destination)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: notifications digest: %v\n", err)
+		return 1
+	}
+	if len(previews) == 0 {
+		fmt.Fprintln(os.Stdout, "No digest destinations configured")
+		return 0
+	}
+	for _, p := range previews {
+		fmt.Fprintf(os.Stdout, "DIGEST %s/%s (profile %s)\n", p.Channel, p.Destination, p.Profile)
+		fmt.Fprintf(os.Stdout, "  schedule: every %s, window %s, send when %s\n", p.Interval, p.Since, p.SendWhen)
+		fmt.Fprintf(os.Stdout, "  window: %s to %s\n", p.WindowStart.Format(time.RFC3339), p.WindowEnd.Format(time.RFC3339))
+		if p.WillSend {
+			fmt.Fprintf(os.Stdout, "  would send now: yes (%s; %d events, %d problems)\n", p.WillSendReason, p.EventCount, p.ProblemCount)
+		} else {
+			fmt.Fprintf(os.Stdout, "  would send now: no (%s; %d events, %d problems)\n", p.WillSendReason, p.EventCount, p.ProblemCount)
+		}
+		if p.Summary != "" {
+			fmt.Fprintf(os.Stdout, "  ---\n%s\n  ---\n", p.Summary)
+		}
 	}
 	return 0
 }
