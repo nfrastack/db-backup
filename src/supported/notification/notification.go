@@ -33,6 +33,7 @@ func init() {
 	core.RegisterProvider("telegram", telegramProvider{})
 	core.RegisterProvider("teams", teamsProvider{})
 	core.RegisterProvider("ntfy", ntfyProvider{})
+	core.RegisterProvider("smtp", smtpProvider{})
 	core.RegisterProvider("rocketchat", rocketChatProvider{})
 	core.RegisterProvider("zulip", zulipProvider{})
 	core.RegisterProvider("uptimekuma", uptimeKumaProvider{})
