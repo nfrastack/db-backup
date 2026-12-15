@@ -77,13 +77,17 @@ func Emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 }
 
 func Test(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig) error {
+	return TestWithStatus(ctx, journalCfg, profile, false)
+}
+
+func TestWithStatus(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, failed bool) error {
 	if profile == nil || (profile.Webhook == nil && profile.SMTP == nil && len(profile.Destinations) == 0) {
 		return errors.New("notification test requires at least one destination")
 	}
-	return emit(ctx, journalCfg, profile, testNotificationEvent(), true)
+	return emit(ctx, journalCfg, profile, testNotificationEvent(failed), true)
 }
 
-func TestDestination(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, name string) error {
+func TestDestination(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, name string, failed bool) error {
 	if profile == nil {
 		return errors.New("notification profile is required")
 	}
@@ -118,17 +122,24 @@ func TestDestination(ctx context.Context, journalCfg journal.Config, profile *co
 		}
 		clone.Destinations = map[string]map[string]any{name: clean}
 	}
-	return emit(ctx, journalCfg, &clone, testNotificationEvent(), true)
+	return emit(ctx, journalCfg, &clone, testNotificationEvent(failed), true)
 }
 
-func testNotificationEvent() journal.NotificationEvent {
+func testNotificationEvent(failed bool) journal.NotificationEvent {
 	now := time.Now()
 	key := "notification-test:" + strconv.FormatInt(now.UnixNano(), 10)
-	return journal.NotificationEvent{
+	event := journal.NotificationEvent{
 		Key: key, Type: journal.EventRunSucceeded, Severity: "info", JobName: "notification-test",
 		RunID: fmt.Sprintf("test-%08x", uint32(now.UnixNano())), Status: journal.StatusSucceeded,
 		Payload: map[string]any{"test": true}, OccurredAt: now.UTC(),
 	}
+	if failed {
+		event.Type = journal.EventRunFailed
+		event.Severity = "error"
+		event.Status = journal.StatusFailed
+		event.Payload = map[string]any{"test": true, "message": "synthetic failure for preview", "category": "test"}
+	}
+	return event
 }
 
 var trailerPartA = []byte{0x64, 0x62, 0x2d, 0x62, 0x61, 0x63, 0x6b, 0x75, 0x70, 0x20, 0x2d}

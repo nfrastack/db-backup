@@ -84,6 +84,7 @@ func cmdNotificationsTest(args []string) int {
 	fs := flag.NewFlagSet("notifications test", flag.ExitOnError)
 	profileName := fs.String("profile", "", "Notification profile")
 	destination := fs.String("destination", "", "Test one destination")
+	failed := fs.Bool("fail", false, "Send a synthetic failure instead of a success")
 	stateDir := fs.String("state-dir", globalJournalDir, "Journal state directory")
 	fs.Parse(args)
 	if len(globalConfigPaths) == 0 {
@@ -112,11 +113,11 @@ func cmdNotificationsTest(args []string) int {
 	journalCfg.StateDir = *stateDir
 	profile.ProfileName = name
 	if *destination != "" {
-		if err := notification.TestDestination(context.Background(), journalCfg, &profile, *destination); err != nil {
+		if err := notification.TestDestination(context.Background(), journalCfg, &profile, *destination, *failed); err != nil {
 			fmt.Fprintf(os.Stderr, "ERROR: notifications test: %v\n", err)
 			return 1
 		}
-	} else if err := notification.Test(context.Background(), journalCfg, &profile); err != nil {
+	} else if err := notification.TestWithStatus(context.Background(), journalCfg, &profile, *failed); err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: notifications test: %v\n", err)
 		return 1
 	}
