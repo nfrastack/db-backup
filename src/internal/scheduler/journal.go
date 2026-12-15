@@ -29,6 +29,7 @@ func (s *Scheduler) beginJournalRun(ctx context.Context, job config.JobConfig, t
 	if job.RunID == "" {
 		job.RunID = newRunID()
 	}
+	log.Debug("scheduler", "creating journal run", "job", job.Name, "trigger", trigger)
 	err := s.store.CreateRun(ctx, journal.Run{
 		ID:            job.RunID,
 		JobName:       job.Name,
@@ -58,6 +59,8 @@ func (s *Scheduler) markJournalRunning(ctx context.Context, store *journal.Store
 	}
 	if err := store.MarkRunning(ctx, runID, time.Now().UTC()); err != nil {
 		log.Warn("scheduler", "execution journal run start failed", "run_id", runID, "error", err.Error())
+	} else {
+		log.Debug("scheduler", "journal run started", "job", job.Name, "run_id", runID)
 	}
 	if err := notification.EmitRun(ctx, s.journalCfg, job, runID, journal.EventRunStarted, journal.StatusRunning, "", ""); err != nil {
 		log.Warn("notifications", "run started event failed", "run_id", runID, "error", err.Error())
@@ -70,6 +73,8 @@ func (s *Scheduler) finishJournalRun(store *journal.Store, job config.JobConfig,
 	}
 	if err := store.FinishRun(context.Background(), runID, status, category, message, time.Now().UTC()); err != nil {
 		log.Warn("scheduler", "execution journal run finish failed", "run_id", runID, "error", err.Error())
+	} else {
+		log.Debug("scheduler", "journal run finished", "job", job.Name, "run_id", runID, "status", status)
 	}
 	eventType := ""
 	switch status {
@@ -92,5 +97,7 @@ func (s *Scheduler) skipJournalRun(ctx context.Context, job config.JobConfig, tr
 	}
 	if err := store.FinishRun(context.Background(), runID, journal.StatusSkipped, "schedule", reason, time.Now().UTC()); err != nil {
 		log.Warn("scheduler", "execution journal run skip failed", "run_id", runID, "error", err.Error())
+	} else {
+		log.Debug("scheduler", "journal run skipped", "job", job.Name, "run_id", runID, "reason", reason)
 	}
 }

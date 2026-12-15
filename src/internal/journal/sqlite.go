@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nfrastack/db-backup/internal/log"
 	_ "modernc.org/sqlite"
 )
 
@@ -34,6 +35,7 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	if version == 1 {
 		return nil
 	}
+	log.Debug("journal", "migrating execution schema", "from_version", version, "to_version", 1)
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin execution schema migration: %w", err)
@@ -48,10 +50,12 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit execution schema migration: %w", err)
 	}
+	log.Debug("journal", "execution schema migrated", "to_version", 1)
 	return nil
 }
 
 func ensureInstanceColumns(ctx context.Context, db *sql.DB) error {
+	added := 0
 	for _, statement := range []string{
 		`ALTER TABLE runs ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE run_events ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''`,
@@ -63,6 +67,12 @@ func ensureInstanceColumns(ctx context.Context, db *sql.DB) error {
 			}
 			return fmt.Errorf("add instance_id column: %w", err)
 		}
+		added++
+	}
+	if added > 0 {
+		log.Debug("journal", "instance columns ensured", "added", added)
+	} else {
+		log.Trace("journal", "instance columns already present")
 	}
 	return nil
 }
@@ -217,6 +227,7 @@ func ensureNotificationTables(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("ensure notification digest state: %w", err)
 		}
 	}
+	log.Debug("journal", "notification tables ensured", "statements", len(statements))
 	return nil
 }
 

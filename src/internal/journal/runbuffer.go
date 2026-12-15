@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nfrastack/db-backup/internal/log"
 )
 
 type BufferedLog struct {
@@ -134,13 +136,22 @@ func pruneOldLogEvents(ctx context.Context, db *sql.DB, dialect Dialect) {
 		}
 	}
 	rows.Close()
+	dropped := 0
 	for runID, drop := range byRun {
 		placeholders := make([]string, len(drop))
 		for i := range drop {
 			placeholders[i] = "?"
 		}
 		args := append([]any{runID}, drop...)
-		_, _ = db.ExecContext(ctx, rebind(dialect, `DELETE FROM run_events WHERE run_id = ? AND sequence IN (`+strings.Join(placeholders, ",")+`)`), args...)
+		res, _ := db.ExecContext(ctx, rebind(dialect, `DELETE FROM run_events WHERE run_id = ? AND sequence IN (`+strings.Join(placeholders, ",")+`)`), args...)
+		if res != nil {
+			if n, err := res.RowsAffected(); err == nil {
+				dropped += int(n)
+			}
+		}
+	}
+	if dropped > 0 {
+		log.Debug("journal", "pruned old log events", "events", dropped)
 	}
 }
 
@@ -162,6 +173,9 @@ func pruneOldRuns(ctx context.Context, db *sql.DB, dialect Dialect) {
 		ids = append(ids, id)
 	}
 	rows.Close()
+	if len(ids) > 0 {
+		log.Debug("journal", "pruning old runs", "runs", len(ids))
+	}
 	for _, id := range ids {
 		for _, table := range []string{"run_events", "run_tasks", "run_artifacts"} {
 			if _, err := db.ExecContext(ctx, rebind(dialect, "DELETE FROM "+table+" WHERE run_id = ?"), id); err != nil {

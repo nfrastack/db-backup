@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nfrastack/db-backup/internal/log"
 )
 
 const (
@@ -226,6 +228,7 @@ func (s *Store) CreateRun(ctx context.Context, run Run) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit create run: %w", err)
 	}
+	log.Debug("journal", "run created", "run_id", run.ID, "job", run.JobName, "engine", run.Engine, "trigger", run.Trigger)
 	return nil
 }
 
@@ -258,6 +261,7 @@ func (s *Store) MarkRunning(ctx context.Context, runID string, startedAt time.Ti
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit start run: %w", err)
 	}
+	log.Debug("journal", "run started", "run_id", runID)
 	return nil
 }
 
@@ -302,6 +306,7 @@ func (s *Store) FinishRun(ctx context.Context, runID, status, category, message 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit finish run: %w", err)
 	}
+	log.Debug("journal", "run finished", "run_id", runID, "status", status, "category", category)
 	pruneOldLogEvents(ctx, s.db, s.dialect)
 	pruneOldRuns(ctx, s.db, s.dialect)
 	return nil
@@ -329,6 +334,7 @@ func (s *Store) AppendEvent(ctx context.Context, runID, eventType, actor string,
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit append event: %w", err)
 	}
+	log.Trace("journal", "event appended", "run_id", runID, "type", eventType, "actor", actor)
 	return nil
 }
 
@@ -521,6 +527,7 @@ func (s *Store) AppendToolEvent(ctx context.Context, event ToolEvent) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit append tool event: %w", err)
 	}
+	log.Trace("journal", "tool event appended", "type", event.Type, "version", event.ToolVersion)
 	return nil
 }
 
@@ -559,6 +566,7 @@ func (s *Store) RecordStartup(ctx context.Context, event ToolEvent) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit record startup: %w", err)
 	}
+	log.Debug("journal", "startup recorded", "type", event.Type, "version", event.ToolVersion)
 	return nil
 }
 
@@ -762,6 +770,7 @@ func (s *Store) CreateTask(ctx context.Context, task Task) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit create task: %w", err)
 	}
+	log.Debug("journal", "task created", "run_id", task.RunID, "task_id", task.TaskID)
 	return nil
 }
 
@@ -798,6 +807,7 @@ func (s *Store) StartTask(ctx context.Context, runID, taskID string, startedAt t
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit start task: %w", err)
 	}
+	log.Debug("journal", "task started", "run_id", runID, "task_id", taskID)
 	return nil
 }
 
@@ -838,6 +848,7 @@ func (s *Store) FinishTask(ctx context.Context, runID, taskID, status, category,
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit finish task: %w", err)
 	}
+	log.Debug("journal", "task finished", "run_id", runID, "task_id", taskID, "status", status)
 	return nil
 }
 
@@ -938,6 +949,7 @@ func (s *Store) RecordArtifact(ctx context.Context, artifact Artifact) error {
 	if err != nil {
 		return fmt.Errorf("record run artifact: %w", err)
 	}
+	log.Debug("journal", "artifact recorded", "run_id", artifact.RunID, "database", artifact.DatabaseName, "storage", artifact.StorageKey, "status", artifact.Status)
 	return nil
 }
 

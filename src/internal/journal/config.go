@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/nfrastack/db-backup/internal/config"
+	"github.com/nfrastack/db-backup/internal/log"
 )
 
 type Config struct {
@@ -60,6 +61,7 @@ func OpenConfig(cfg Config) (*Store, error) {
 			return nil, err
 		}
 	}
+	log.Debug("journal", "store opened", "state_dir", cfg.StateDir, "read_only", cfg.ReadOnly, "instance_id", store.instanceID)
 	return store, nil
 }
 
