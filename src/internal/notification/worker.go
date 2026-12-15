@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"text/template"
 	"time"
@@ -260,6 +261,101 @@ func digestSince(schedule digestSchedule, state journal.DigestState, now time.Ti
 		}
 	}
 	return now.Add(-schedule.interval)
+}
+
+type DigestPreview struct {
+	Profile       string
+	Channel       string
+	Destination   string
+	Interval      time.Duration
+	Since         string
+	SendWhen      string
+	WindowStart   time.Time
+	WindowEnd     time.Time
+	EventCount    int
+	ProblemCount  int
+	WillSend      bool
+	WillSendReason string
+	Summary       string
+}
+
+func PreviewDigests(ctx context.Context, journalCfg journal.Config, profiles []*config.NotificationConfig, destination string) ([]DigestPreview, error) {
+	store, err := journal.OpenConfig(journalCfg)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	var out []DigestPreview
+	for _, profile := range profiles {
+		if profile == nil {
+			continue
+		}
+		names := make([]string, 0, len(profile.Destinations))
+		for name := range profile.Destinations {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if destination != "" && name != destination {
+				continue
+			}
+			cfg := profile.Destinations[name]
+			schedule, configured, err := configuredDigest(cfg)
+			if err != nil {
+				return nil, fmt.Errorf("notification destination %q: %w", name, err)
+			}
+			if !configured {
+				continue
+			}
+			providerType, _ := cfg["type"].(string)
+			state, err := store.DigestState(ctx, providerType, name)
+			if err != nil {
+				return nil, err
+			}
+			since := digestSince(schedule, state, now)
+			events, err := store.DigestEvents(ctx, providerType, name, since)
+			if err != nil {
+				return nil, err
+			}
+			problems := 0
+			for _, event := range events {
+				if event.Status == journal.StatusFailed || event.Severity == "error" || event.Severity == "critical" {
+					problems++
+				}
+			}
+			willSend := schedule.sendWhen == "always" || schedule.sendWhen == "activity" && len(events) > 0 || schedule.sendWhen == "problems" && problems > 0
+			reason := ""
+			switch {
+			case schedule.sendWhen == "always":
+				reason = "send_when is always"
+			case len(events) == 0:
+				reason = "no events in window"
+			case schedule.sendWhen == "activity" && len(events) > 0:
+				reason = "activity in window"
+			case schedule.sendWhen == "problems" && problems > 0:
+				reason = "problems in window"
+			default:
+				reason = "no problems in window"
+			}
+			summary, err := renderDigestSummary(cfg, events, since, now)
+			if err != nil {
+				return nil, fmt.Errorf("notification destination %q: %w", name, err)
+			}
+			profileName := profile.ProfileName
+			if profileName == "" {
+				profileName = "(unnamed)"
+			}
+			out = append(out, DigestPreview{
+				Profile: profileName, Channel: providerType, Destination: name,
+				Interval: schedule.interval, Since: schedule.since, SendWhen: schedule.sendWhen,
+				WindowStart: since, WindowEnd: now,
+				EventCount: len(events), ProblemCount: problems,
+				WillSend: willSend, WillSendReason: reason, Summary: summary,
+			})
+		}
+	}
+	return out, nil
 }
 
 func InitializeDigestDestinations(ctx context.Context, journalCfg journal.Config, profiles []*config.NotificationConfig) error {
