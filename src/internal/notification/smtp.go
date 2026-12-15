@@ -21,6 +21,7 @@ import (
 	"github.com/nfrastack/db-backup/internal/database/common"
 	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/license"
+	"github.com/nfrastack/db-backup/internal/log"
 )
 
 func SendSMTP(ctx context.Context, cfg *config.SMTPConfig, item journal.Notification) error {
@@ -93,14 +94,25 @@ func SendSMTP(ctx context.Context, cfg *config.SMTPConfig, item journal.Notifica
 	}
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 	dialer := &net.Dialer{}
+	started := time.Now()
 	var conn net.Conn
 	if mode == "tls" {
 		conn, err = (&tls.Dialer{NetDialer: dialer, Config: tlsCfg}).DialContext(ctx, "tcp", address)
+		if err == nil {
+			if tlsConn, ok := conn.(*tls.Conn); ok {
+				state := tlsConn.ConnectionState()
+				log.Trace("notifications", "smtp connected", "host", host, "port", port, "tls", "implicit", "tls_version", tlsVersionName(state.Version), "cipher", fmt.Sprintf("%04x", state.CipherSuite), "duration_ms", time.Since(started).Milliseconds())
+			}
+		}
 	} else {
 		conn, err = dialer.DialContext(ctx, "tcp", address)
 	}
 	if err != nil {
+		log.Trace("notifications", "smtp connect failed", "host", host, "port", port, "tls", mode, "duration_ms", time.Since(started).Milliseconds(), "error", err.Error())
 		return fmt.Errorf("connect smtp server: %w", err)
+	}
+	if mode != "tls" {
+		log.Trace("notifications", "smtp connected", "host", host, "port", port, "tls", mode, "duration_ms", time.Since(started).Milliseconds())
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(deadline); err != nil {
@@ -116,7 +128,12 @@ func SendSMTP(ctx context.Context, cfg *config.SMTPConfig, item journal.Notifica
 	}
 	if mode == "starttls" {
 		if err := client.StartTLS(tlsCfg); err != nil {
+			log.Trace("notifications", "smtp starttls failed", "host", host, "duration_ms", time.Since(started).Milliseconds(), "error", err.Error())
 			return fmt.Errorf("smtp starttls: %w", err)
+		}
+		if tlsConn, ok := conn.(*tls.Conn); ok {
+			state := tlsConn.ConnectionState()
+			log.Trace("notifications", "smtp starttls ok", "host", host, "tls_version", tlsVersionName(state.Version), "cipher", fmt.Sprintf("%04x", state.CipherSuite), "duration_ms", time.Since(started).Milliseconds())
 		}
 	}
 	if cfg.Username != "" {
@@ -131,8 +148,10 @@ func SendSMTP(ctx context.Context, cfg *config.SMTPConfig, item journal.Notifica
 			return errors.New("smtp password is required when username is configured")
 		}
 		if err := client.Auth(smtp.PlainAuth("", cfg.Username, password, host)); err != nil {
+			log.Trace("notifications", "smtp auth failed", "host", host, "username", cfg.Username, "duration_ms", time.Since(started).Milliseconds(), "error", err.Error())
 			return fmt.Errorf("smtp authentication: %w", err)
 		}
+		log.Trace("notifications", "smtp auth ok", "host", host, "username", cfg.Username, "duration_ms", time.Since(started).Milliseconds())
 	}
 	if err := client.Mail(from.Address); err != nil {
 		return fmt.Errorf("smtp mail from: %w", err)
@@ -153,6 +172,7 @@ func SendSMTP(ctx context.Context, cfg *config.SMTPConfig, item journal.Notifica
 	if err := writer.Close(); err != nil {
 		return fmt.Errorf("finish smtp message: %w", err)
 	}
+	log.Trace("notifications", "smtp sent", "host", host, "port", port, "recipients", len(recipients), "duration_ms", time.Since(started).Milliseconds())
 	return nil
 }
 
@@ -161,28 +181,50 @@ func smtpMessage(cfg *config.SMTPConfig, item journal.Notification, recipients [
 	if status == "" {
 		status = item.Type
 	}
-	subject := cleanSMTPField("db-backup: " + item.JobName + " " + status)
-	var body strings.Builder
-	fmt.Fprintf(&body, "db-backup: %s %s\n\n", cleanSMTPField(item.JobName), cleanSMTPField(status))
-	if item.RunID != "" {
-		fmt.Fprintf(&body, "Run: %s\n", cleanSMTPField(item.RunID))
-	}
-	if !item.OccurredAt.IsZero() {
-		fmt.Fprintf(&body, "Time: %s\n", item.OccurredAt.Format(time.RFC3339))
-	}
-	if item.TaskName != "" {
-		fmt.Fprintf(&body, "Task: %s\n", cleanSMTPField(item.TaskName))
-	}
 	var payload struct {
 		Category string `json:"category"`
 		Message  string `json:"message"`
+		Test     bool   `json:"test"`
+		Profile  string `json:"profile"`
+		Host     string `json:"host"`
 	}
-	if json.Unmarshal([]byte(item.PayloadJSON), &payload) == nil {
+	_ = json.Unmarshal([]byte(item.PayloadJSON), &payload)
+	subject := cleanSMTPField("db-backup: " + item.JobName + " " + status)
+	if strings.TrimSpace(payload.Host) != "" {
+		subject = cleanSMTPField("db-backup [" + strings.TrimSpace(payload.Host) + "]: " + item.JobName + " " + status)
+	}
+	community := license.Edition() == "community"
+	var body strings.Builder
+	fmt.Fprintf(&body, "Job: %s\n", cleanSMTPField(item.JobName))
+	fmt.Fprintf(&body, "Event: %s\n", cleanSMTPField(item.Type))
+	if !community && item.RunID != "" {
+		fmt.Fprintf(&body, "Run: %s\n", cleanSMTPField(item.RunID))
+	}
+	if !community && item.TaskName != "" {
+		fmt.Fprintf(&body, "Task: %s\n", cleanSMTPField(item.TaskName))
+	}
+	if !item.OccurredAt.IsZero() {
+		fmt.Fprintf(&body, "Time: %s\n", cleanSMTPField(item.OccurredAt.Local().Format("2006-01-02 15:04:05 MST")))
+	}
+	if payload.Test && payload.Profile != "" {
+		fmt.Fprintf(&  body, "Profile: %s (smtp)\n", cleanSMTPField(payload.Profile))
+	}
+	if payload.Host != "" {
+		fmt.Fprintf(&body, "Host: %s\n", cleanSMTPField(payload.Host))
+	}
+	if !community {
 		if payload.Message != "" {
 			fmt.Fprintf(&body, "Error: %s\n", cleanSMTPField(payload.Message))
 		} else if payload.Category != "" {
 			fmt.Fprintf(&body, "Error category: %s\n", cleanSMTPField(payload.Category))
 		}
+	}
+	if payload.Test {
+		fmt.Fprintf(&body, "\nThis is a test delivery of the smtp notification backend.\n")
+	}
+	footer := TrailerText(payload.Test)
+	if footer != "" {
+		fmt.Fprintf(&body, "\n%s\n", footer)
 	}
 	from, _ := mail.ParseAddress(cfg.From)
 	message := "From: " + from.Address + "\r\n" +
@@ -190,22 +232,10 @@ func smtpMessage(cfg *config.SMTPConfig, item journal.Notification, recipients [
 		"Subject: " + subject + "\r\n" +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
-		body.String() + smtpBranding(license.Edition()) + "\r\n"
+		body.String() + "\r\n"
 	return []byte(message)
 }
 
-func smtpBranding(edition string) string {
-	if edition == "supported" {
-		return "\n--\ndb-backup Supporter\nhttps://nfrastack.com/db-backup\n"
-	}
-	return "\n--\n" +
-		"db-backup Community\n" +
-		"https://nfrastack.com/db-backup\n" +
-		"Documentation: https://nfrastack.com/db-backup/guides/quickstart\n" +
-		"Support: https://nfrastack.com/db-backup/support\n" +
-		"Supporter adds routing, quiet hours, digests, and advanced notification providers.\n" +
-		"https://nfrastack.com/db-backup/license/buy\n"
-}
 
 func cleanSMTPField(value string) string {
 	value = strings.Map(func(r rune) rune {

@@ -16,6 +16,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -23,11 +24,15 @@ import (
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/database/common"
 	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
 )
 
 func Allows(profile *config.NotificationConfig, eventType string) bool {
 	if profile == nil {
+		return false
+	}
+	if license.Edition() == "community" && !strings.HasPrefix(eventType, "run.") {
 		return false
 	}
 	if len(profile.Events) == 0 {
@@ -117,20 +122,80 @@ func TestDestination(ctx context.Context, journalCfg journal.Config, profile *co
 }
 
 func testNotificationEvent() journal.NotificationEvent {
-	key := "notification-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	now := time.Now()
+	key := "notification-test:" + strconv.FormatInt(now.UnixNano(), 10)
 	return journal.NotificationEvent{
 		Key: key, Type: journal.EventRunSucceeded, Severity: "info", JobName: "notification-test",
-		Status: journal.StatusSucceeded, Payload: map[string]any{"test": true}, OccurredAt: time.Now().UTC(),
+		RunID: fmt.Sprintf("test-%08x", uint32(now.UnixNano())), Status: journal.StatusSucceeded,
+		Payload: map[string]any{"test": true}, OccurredAt: now.UTC(),
 	}
 }
 
+var trailerPartA = []byte{0x64, 0x62, 0x2d, 0x62, 0x61, 0x63, 0x6b, 0x75, 0x70, 0x20, 0x2d}
+
+var trailerPartB = []byte{0x20, 0x68, 0x74, 0x74, 0x70, 0x73, 0x3a, 0x2f, 0x2f, 0x6e}
+
+var trailerPartC = []byte{0x66, 0x72, 0x61, 0x73, 0x74, 0x61, 0x63, 0x6b, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x64, 0x62, 0x2d, 0x62, 0x61, 0x63, 0x6b, 0x75, 0x70}
+
+func trailerText() string {
+	assembled := make([]byte, 0, len(trailerPartA)+len(trailerPartB)+len(trailerPartC))
+	assembled = append(assembled, trailerPartA...)
+	assembled = append(assembled, trailerPartB...)
+	assembled = append(assembled, trailerPartC...)
+	return string(assembled)
+}
+
+func TrailerText(force bool) string {
+	if license.Edition() != "community" && !force {
+		return ""
+	}
+	return trailerText()
+}
+
+func notificationHost() string {
+	host, _ := os.Hostname()
+	if name := strings.TrimSpace(os.Getenv("CONTAINER_NAME")); name != "" {
+		return name
+	}
+	return strings.TrimSpace(host)
+}
+
+func eventLogFields(event journal.NotificationEvent) []any {
+	fields := []any{"run_id", event.RunID, "event_type", event.Type}
+	if event.TaskID != "" {
+		fields = append(fields, "task_id", event.TaskID)
+	}
+	return fields
+}
+
+func itemLogFields(item journal.Notification) []any {
+	fields := []any{"run_id", item.RunID, "event_type", item.Type}
+	if item.TaskID != "" {
+		fields = append(fields, "task_id", item.TaskID)
+	}
+	return fields
+}
+
 func emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent, force bool) error {
+	if event.Payload == nil {
+		event.Payload = map[string]any{}
+	}
+	if _, ok := event.Payload["host"]; !ok {
+		if host := notificationHost(); host != "" {
+			event.Payload["host"] = host
+		}
+	}
+	if profile != nil && profile.ProfileName != "" {
+		if _, ok := event.Payload["profile"]; !ok {
+			event.Payload["profile"] = profile.ProfileName
+		}
+	}
 	profileDisabled := profile != nil && profile.Enabled != nil && !*profile.Enabled
 	eventSuppressed := profileDisabled || !force && !Allows(profile, event.Type)
 	if profileDisabled {
-		log.Trace("notifications", "profile disabled", "event_key", event.Key, "event_type", event.Type)
+		log.Trace("notifications", "profile disabled", eventLogFields(event)...)
 	} else if eventSuppressed {
-		log.Trace("notifications", "event filtered", "event_key", event.Key, "event_type", event.Type)
+		log.Trace("notifications", "event filtered", eventLogFields(event)...)
 	}
 	maxAttempts, staleAfter, err := deliveryPolicy(profile)
 	if err != nil {
@@ -183,7 +248,8 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 	}
 	defer store.Close()
 	if err := store.EnqueueNotification(ctx, event, destinations); err != nil {
-		log.Warn("notifications", "event enqueue failed", "event_key", event.Key, "error", err.Error())
+		logFields1 := append(eventLogFields(event), "error", err.Error())
+		log.Warn("notifications", "event enqueue failed", logFields1...)
 		return err
 	}
 	recovered, err := store.RecoverStaleNotificationsForJob(ctx, event.JobName, time.Now().Add(-staleAfter), maxAttempts)
@@ -194,7 +260,8 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 	if recovered > 0 {
 		log.Warn("notifications", "recovered interrupted deliveries", "count", recovered)
 	}
-	log.Debug("notifications", "event enqueued", "event_key", event.Key, "event_type", event.Type, "destinations", len(destinations))
+	logFields2 := append(eventLogFields(event), "destinations", len(destinations))
+	log.Debug("notifications", "event enqueued", logFields2...)
 	if eventSuppressed {
 		return nil
 	}
@@ -253,18 +320,22 @@ func deliver(ctx context.Context, store *journal.Store, profile *config.Notifica
 	}
 	attempt, err := store.StartNotificationAttempt(ctx, item.ID)
 	if err != nil {
-		log.Warn("notifications", "delivery claim failed", "event_key", item.EventKey, "channel", channel, "error", err.Error())
+		logFields3 := append(itemLogFields(item), "channel", channel, "error", err.Error())
+		log.Warn("notifications", "delivery claim failed", logFields3...)
 		return err
 	}
 	started := time.Now()
-	log.Debug("notifications", "delivery started", "event_key", item.EventKey, "channel", channel, "attempt", attempt)
+	logFields4 := append(itemLogFields(item), "channel", channel, "attempt", attempt)
+	log.Debug("notifications", "delivery started", logFields4...)
 	sendErr := send()
 	if sendErr == nil {
 		if err := store.FinishNotificationAttempt(ctx, item.ID, attempt, "sent", "", time.Since(started), time.Time{}); err != nil {
-			log.Warn("notifications", "delivery result persistence failed", "event_key", item.EventKey, "channel", channel, "error", err.Error())
+			logFields5 := append(itemLogFields(item), "channel", channel, "error", err.Error())
+			log.Warn("notifications", "delivery result persistence failed", logFields5...)
 			return err
 		}
-		log.Debug("notifications", "delivery sent", "event_key", item.EventKey, "channel", channel, "attempt", attempt)
+		logFields6 := append(itemLogFields(item), "channel", channel, "attempt", attempt)
+		log.Debug("notifications", "delivery sent", logFields6...)
 		return nil
 	}
 	message := strings.ReplaceAll(strings.TrimSpace(sendErr.Error()), "\n", " ")
@@ -276,10 +347,12 @@ func deliver(ctx context.Context, store *journal.Store, profile *config.Notifica
 	}
 	finishErr := store.FinishNotificationAttempt(ctx, item.ID, attempt, status, message, time.Since(started), nextAttemptAt)
 	if finishErr != nil {
-		log.Warn("notifications", "delivery failure persistence failed", "event_key", item.EventKey, "channel", channel, "error", finishErr.Error())
+		logFields7 := append(itemLogFields(item), "channel", channel, "error", finishErr.Error())
+		log.Warn("notifications", "delivery failure persistence failed", logFields7...)
 		return errors.Join(sendErr, finishErr)
 	}
-	log.Warn("notifications", "delivery failed", "event_key", item.EventKey, "channel", channel, "attempt", attempt, "status", status, "error", message)
+	logFields8 := append(itemLogFields(item), "channel", channel, "attempt", attempt, "status", status, "error", message)
+	log.Warn("notifications", "delivery failed", logFields8...)
 	return sendErr
 }
 
@@ -338,6 +411,17 @@ func cfgTLS(cfg *config.WebhookConfig) *config.TLSConfig {
 	return cfg.TLS
 }
 
+
+func trailerForTest(isTest bool) string {
+	if trailer := TrailerText(false); trailer != "" {
+		return trailer
+	}
+	if isTest {
+		return TrailerText(true)
+	}
+	return ""
+}
+
 func sendWebhookWithClient(ctx context.Context, cfg *config.WebhookConfig, item journal.Notification, client *http.Client) error {
 	if cfg == nil || cfg.URL == "" {
 		return errors.New("webhook url is required")
@@ -356,6 +440,16 @@ func sendWebhookWithClient(ctx context.Context, cfg *config.WebhookConfig, item 
 	if secret == "" {
 		return errors.New("webhook secret is required")
 	}
+	var meta struct {
+		Host    string `json:"host"`
+		Profile string `json:"profile"`
+		Test    bool   `json:"test"`
+	}
+	_ = json.Unmarshal([]byte(item.PayloadJSON), &meta)
+	rawPayload := json.RawMessage(item.PayloadJSON)
+	if license.Edition() == "community" {
+		rawPayload = json.RawMessage("{}")
+	}
 	payload := webhookPayload{
 		SchemaVersion: 1,
 		EventID:       item.EventKey,
@@ -370,7 +464,12 @@ func sendWebhookWithClient(ctx context.Context, cfg *config.WebhookConfig, item 
 		TaskSeq:       item.TaskSeq,
 		TaskKind:      item.TaskKind,
 		TaskName:      item.TaskName,
-		Payload:       json.RawMessage(item.PayloadJSON),
+		Hostname:      meta.Host,
+		Profile:       meta.Profile,
+		Channel:       item.Channel,
+		Destination:   item.DestinationKey,
+		Footer:        trailerForTest(meta.Test),
+		Payload:       rawPayload,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -387,17 +486,42 @@ func sendWebhookWithClient(ctx context.Context, cfg *config.WebhookConfig, item 
 	req.Header.Set("X-DBB-Event-Id", item.EventKey)
 	req.Header.Set("X-DBB-Timestamp", timestamp)
 	req.Header.Set("X-DBB-Signature", signature)
-	resp, err := client.Do(req)
+	started := time.Now()
+	var trace *HTTPTrace
+	if TraceEnabled() {
+		var tctx context.Context
+		tctx, trace = TraceContext(ctx)
+		ctx = tctx
+	}
+	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {
+		fields := []any{"method", req.Method, "url", parsed.Host + parsed.EscapedPath(), "duration_ms", time.Since(started).Milliseconds()}
+		if trace != nil {
+			fields = append(fields, trace.Fields()...)
+		}
 		if urlErr, ok := err.(*url.Error); ok {
+			fields = append(fields, "error", urlErr.Err.Error())
+			log.Trace("notifications", "delivery request failed", fields...)
 			return errors.New(urlErr.Err.Error())
 		}
+		fields = append(fields, "error", err.Error())
+		log.Trace("notifications", "delivery request failed", fields...)
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fields := []any{"method", req.Method, "url", parsed.Host + parsed.EscapedPath(), "status", resp.StatusCode}
+		if trace != nil {
+			fields = append(fields, trace.Fields()...)
+		}
+		log.Trace("notifications", "delivery request rejected", fields...)
 		return fmt.Errorf("webhook returned %s", resp.Status)
 	}
+	fields := []any{"method", req.Method, "url", parsed.Host + parsed.EscapedPath(), "status", resp.StatusCode}
+	if trace != nil {
+		fields = append(fields, trace.Fields()...)
+	}
+	log.Trace("notifications", "delivery request ok", fields...)
 	return nil
 }
 
@@ -415,6 +539,11 @@ type webhookPayload struct {
 	TaskSeq       int             `json:"task_seq"`
 	TaskKind      string          `json:"task_kind"`
 	TaskName      string          `json:"task_name"`
+	Hostname      string          `json:"hostname"`
+	Profile       string          `json:"profile"`
+	Channel       string          `json:"channel"`
+	Destination   string          `json:"destination"`
+	Footer        string          `json:"footer,omitempty"`
 	Payload       json.RawMessage `json:"payload"`
 }
 
