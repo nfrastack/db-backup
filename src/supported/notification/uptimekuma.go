@@ -83,6 +83,6 @@ func (uptimeKumaProvider) Send(ctx context.Context, cfg map[string]any, item jou
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "db-backup-notification/1")
+	req.Header.Set("User-Agent", userAgent)
 	return performHTTPRequest(ctx, client, req)
 }

@@ -81,7 +81,7 @@ func (genericHTTPProvider) Send(ctx context.Context, cfg map[string]any, item jo
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "db-backup-notification/1")
+	req.Header.Set("User-Agent", userAgent)
 	for name, value := range decoded.Headers {
 		if !validNotificationHeader(name) {
 			return fmt.Errorf("invalid notification header %q", name)
@@ -225,6 +225,11 @@ func supporterText(item journal.Notification, payload map[string]any, fields map
 		}
 		if message := str("message"); message != "" && show("summary") {
 			text.WriteString("\n\n" + core.PrefixDigestStatus(message))
+		}
+		if showDuration, showSize := show("duration"), show("size"); showDuration || showSize {
+			if usage := core.FormatDigestUsage(core.ParseDigestJobStats(payload), showDuration, showSize); usage != "" {
+				text.WriteString("\n\nTime spent / final size:\n" + usage)
+			}
 		}
 		if show("time") {
 			text.WriteString(timed("\nSent: ", "2006-01-02 15:04:05 MST"))

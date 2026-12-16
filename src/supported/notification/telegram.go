@@ -90,6 +90,6 @@ func (telegramProvider) Send(ctx context.Context, cfg map[string]any, item journ
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "db-backup-notification/1")
+	req.Header.Set("User-Agent", userAgent)
 	return performHTTPRequest(ctx, client, req)
 }
