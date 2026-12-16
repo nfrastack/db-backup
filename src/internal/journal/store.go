@@ -1676,6 +1676,8 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	problems := 0
 	jobs := map[string]bool{}
 	runs := map[string]bool{}
+	usage := map[string]*digestRunUsage{}
+	var usageOrder []string
 	for _, item := range shown {
 		if item.status == StatusFailed || item.status == StatusTimedOut {
 			problems++
@@ -1685,6 +1687,29 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 		}
 		if item.runID != "" {
 			runs[item.runID] = true
+		}
+		if item.jobName == "" || item.taskName != "" || item.eventType == EventRunStarted {
+			continue
+		}
+		u := usage[item.jobName]
+		if u == nil {
+			u = &digestRunUsage{}
+			usage[item.jobName] = u
+			usageOrder = append(usageOrder, item.jobName)
+		}
+		u.runs++
+		var runPayload struct {
+			DurationSecs int64 `json:"duration_secs"`
+			SizeBytes    int64 `json:"size_bytes"`
+		}
+		if json.Unmarshal([]byte(item.payloadJSON), &runPayload) == nil {
+			if runPayload.DurationSecs > 0 {
+				u.durationSecs += runPayload.DurationSecs
+			}
+			if runPayload.SizeBytes > 0 && (u.sizeBytes == 0 || !item.occurredAt.Before(u.sizeAt)) {
+				u.sizeBytes = runPayload.SizeBytes
+				u.sizeAt = item.occurredAt
+			}
 		}
 	}
 	if summary == "" {
@@ -1697,7 +1722,8 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	payload, err := json.Marshal(map[string]any{
 		"message": summary, "count": len(shown), "problems": problems,
 		"jobs": len(jobs), "runs": len(runs),
-		"since": since.UTC().Format(time.RFC3339), "until": now.UTC().Format(time.RFC3339),
+		"job_stats": digestJobStats(usage, usageOrder),
+		"since":     since.UTC().Format(time.RFC3339), "until": now.UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		return "", 0, fmt.Errorf("encode notification digest: %w", err)
@@ -1748,6 +1774,28 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 		return "", 0, fmt.Errorf("commit notification digest batch: %w", err)
 	}
 	return eventKey, len(items), nil
+}
+
+type digestRunUsage struct {
+	runs         int
+	durationSecs int64
+	sizeBytes    int64
+	sizeAt       time.Time
+}
+
+func digestJobStats(usage map[string]*digestRunUsage, order []string) []map[string]any {
+	out := make([]map[string]any, 0, len(order))
+	for _, name := range order {
+		u := usage[name]
+		if u == nil || u.runs == 0 {
+			continue
+		}
+		out = append(out, map[string]any{
+			"job": name, "runs": u.runs,
+			"duration_secs": u.durationSecs, "size_bytes": u.sizeBytes,
+		})
+	}
+	return out
 }
 
 func digestSummary(items []digestItem) string {
