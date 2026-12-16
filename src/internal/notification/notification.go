@@ -122,7 +122,9 @@ func enrichRunPayload(ctx context.Context, journalCfg journal.Config, runID, eve
 			payload["started_at"] = run.StartedAt.UTC().Format(time.RFC3339)
 		}
 		if !run.FinishedAt.IsZero() && run.FinishedAt.After(run.StartedAt) {
-			payload["duration"] = formatRunDuration(run.FinishedAt.Sub(run.StartedAt))
+			elapsed := run.FinishedAt.Sub(run.StartedAt)
+			payload["duration"] = formatRunDuration(elapsed)
+			payload["duration_secs"] = int64(elapsed / time.Second)
 		}
 		if _, ok := payload["message"]; !ok && run.ErrorMessage != "" {
 			payload["message"] = run.ErrorMessage
@@ -177,6 +179,13 @@ func formatRunDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm%ds", int(d.Minutes()), int(d.Seconds())%60)
 	}
 	return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
+}
+
+func FormatDuration(totalSecs int64) string {
+	if totalSecs < 0 {
+		totalSecs = 0
+	}
+	return formatRunDuration(time.Duration(totalSecs) * time.Second)
 }
 
 func FieldShown(fields map[string]bool, key string) bool {
