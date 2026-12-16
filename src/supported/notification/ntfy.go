@@ -47,7 +47,7 @@ func (ntfyProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 		return fmt.Errorf("resolve ntfy URL: %w", err)
 	}
 	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
 		return errors.New("ntfy URL must be an HTTPS base URL without user info or query parameters")
 	}
 	if !validNtfyTopic(decoded.Topic) {

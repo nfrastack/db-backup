@@ -46,7 +46,7 @@ func (zulipProvider) Send(ctx context.Context, cfg map[string]any, item journal.
 		return fmt.Errorf("resolve Zulip site: %w", err)
 	}
 	parsed, err := url.Parse(site)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
 		return errors.New("Zulip site must be an HTTPS base URL without user info or query parameters")
 	}
 	botEmail, err := config.ResolveSecret(decoded.BotEmail)

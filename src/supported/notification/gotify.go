@@ -44,7 +44,7 @@ func (gotifyProvider) Send(ctx context.Context, cfg map[string]any, item journal
 		return fmt.Errorf("resolve Gotify URL: %w", err)
 	}
 	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
 		return errors.New("Gotify URL must be an HTTPS base URL without user info or query parameters")
 	}
 	token, err := config.ResolveSecret(decoded.Token)

@@ -45,7 +45,7 @@ func (uptimeKumaProvider) Send(ctx context.Context, cfg map[string]any, item jou
 		return fmt.Errorf("resolve Uptime Kuma URL: %w", err)
 	}
 	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
 		return errors.New("Uptime Kuma URL must be an HTTPS base URL without user info or query parameters")
 	}
 	pushToken, err := config.ResolveSecret(decoded.PushToken)

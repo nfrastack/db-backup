@@ -38,7 +38,7 @@ func (genericHTTPProvider) Send(ctx context.Context, cfg map[string]any, item jo
 		return fmt.Errorf("resolve notification url: %w", err)
 	}
 	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
 		return errors.New("notification url must be an HTTPS URL without user info")
 	}
 	method := strings.ToUpper(strings.TrimSpace(decoded.Method))
@@ -209,7 +209,11 @@ func supporterText(item journal.Notification, payload map[string]any, fields map
 		if count == 0 {
 			text.WriteString("Backup digest: no new events")
 		} else if problems > 0 {
-			fmt.Fprintf(&text, "Backup digest: %d problems across %d events", problems, count)
+			problemWord := "problems"
+			if problems == 1 {
+				problemWord = "problem"
+			}
+			fmt.Fprintf(&text, "Backup digest: %d %s across %d events", problems, problemWord, count)
 		} else {
 			fmt.Fprintf(&text, "Backup digest: %d events, all succeeded", count)
 		}

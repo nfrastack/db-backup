@@ -42,7 +42,7 @@ func (appriseProvider) Send(ctx context.Context, cfg map[string]any, item journa
 		return fmt.Errorf("resolve Apprise API URL: %w", err)
 	}
 	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" {
 		return errors.New("Apprise API URL must be an HTTPS base URL without user info or query parameters")
 	}
 	notificationType := strings.ToLower(strings.TrimSpace(decoded.NotificationType))

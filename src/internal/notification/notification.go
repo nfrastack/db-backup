@@ -60,7 +60,7 @@ func EmitRun(ctx context.Context, journalCfg journal.Config, job config.JobConfi
 type RunStats struct {
 	Bytes    int64
 	RawBytes int64
-	NextRun string
+	NextRun  string
 }
 
 func EmitRunResult(ctx context.Context, journalCfg journal.Config, job config.JobConfig, runID, eventType, status, category, message string, stats RunStats) error {
@@ -738,8 +738,8 @@ func sendWebhookWithClient(ctx context.Context, cfg *config.WebhookConfig, item 
 		return errors.New("webhook url is required")
 	}
 	parsed, err := url.Parse(cfg.URL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-		return errors.New("webhook url must use https")
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return errors.New("webhook url must use http or https")
 	}
 	secret := ""
 	if cfg.Secret != "" {

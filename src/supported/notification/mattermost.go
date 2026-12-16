@@ -43,7 +43,7 @@ func (mattermostProvider) Send(ctx context.Context, cfg map[string]any, item jou
 		return fmt.Errorf("resolve Mattermost webhook URL: %w", err)
 	}
 	parsed, err := url.Parse(webhookURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
 		return errors.New("Mattermost webhook URL must be HTTPS without user info")
 	}
 	text, err := destinationText(cfg, item)

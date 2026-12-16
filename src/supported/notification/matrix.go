@@ -45,7 +45,7 @@ func (matrixProvider) Send(ctx context.Context, cfg map[string]any, item journal
 		return fmt.Errorf("resolve matrix homeserver url: %w", err)
 	}
 	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
 		return errors.New("matrix homeserver url must be an https base url without user info")
 	}
 	room, err := config.ResolveSecret(decoded.Room)
@@ -75,19 +75,36 @@ func (matrixProvider) Send(ctx context.Context, cfg map[string]any, item journal
 	parts := strings.SplitN(text, "\n", 2)
 	formatted.WriteString("<strong>" + html.EscapeString(parts[0]) + "</strong>")
 	if len(parts) > 1 {
-		for _, line := range strings.Split(parts[1], "\n") {
-			if line == "" {
-				formatted.WriteString("<br><br>")
+		lines := strings.Split(parts[1], "\n")
+		for len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		rendered := make([]string, 0, len(lines))
+		for _, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if rest, ok := strings.CutPrefix(trimmed, "[OK] "); ok {
+				rendered = append(rendered, "<font color=\"#16a34a\">\u2705 OK</font> "+html.EscapeString(rest))
+				continue
+			}
+			if rest, ok := strings.CutPrefix(trimmed, "[FAIL] "); ok {
+				rendered = append(rendered, "<font color=\"#dc2626\">\u274C FAIL</font> "+html.EscapeString(rest))
+				continue
+			}
+			if detail, isDetail := strings.CutPrefix(trimmed, "failed: "); isDetail && strings.HasPrefix(line, " ") {
+				rendered = append(rendered, "<font color=\"#dc2626\">"+html.EscapeString(detail)+"</font>")
 				continue
 			}
 			if rest, ok := strings.CutPrefix(line, "Error: "); ok {
-				formatted.WriteString("<br>Error: <code>" + html.EscapeString(rest) + "</code>")
+				rendered = append(rendered, "Error: <code>"+html.EscapeString(rest)+"</code>")
 				continue
 			}
-			formatted.WriteString("<br>" + html.EscapeString(line))
+			rendered = append(rendered, html.EscapeString(line))
+		}
+		if len(rendered) > 0 {
+			formatted.WriteString("<br>" + strings.Join(rendered, "<br>"))
 		}
 	}
-	body, err := json.Marshal(map[string]string{"msgtype": "m.notice", "body": text, "format": "org.matrix.custom.html", "formatted_body": formatted.String()})
+	body, err := json.Marshal(map[string]string{"msgtype": "m.text", "body": text, "format": "org.matrix.custom.html", "formatted_body": formatted.String()})
 	if err != nil {
 		return fmt.Errorf("marshal matrix message: %w", err)
 	}
