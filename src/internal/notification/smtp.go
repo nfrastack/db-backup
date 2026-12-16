@@ -157,14 +157,19 @@ func transmitSMTP(ctx context.Context, cfg *config.SMTPConfig, toAddresses, bccA
 		mode = "starttls"
 	case "tls", "ssl", "implicit":
 		mode = "tls"
+	case "none", "plain", "plaintext":
+		mode = "none"
 	default:
 		return fmt.Errorf("unsupported smtp TLS mode %q", cfg.TLS)
 	}
 	port := cfg.Port
 	if port == 0 {
-		if mode == "tls" {
+		switch mode {
+		case "tls":
 			port = 465
-		} else {
+		case "none":
+			port = 25
+		default:
 			port = 587
 		}
 	}
@@ -485,7 +490,7 @@ func smtpDigestBody(body *strings.Builder, item journal.Notification, summary st
 	if count == 0 {
 		fmt.Fprintf(body, "Backup digest: no new events\n")
 	} else if problems > 0 {
-		fmt.Fprintf(body, "Backup digest: %d problems across %d events\n", problems, count)
+		fmt.Fprintf(body, "Backup digest: %d %s across %d events\n", problems, pluralNoun(problems, "problem"), count)
 	} else {
 		fmt.Fprintf(body, "Backup digest: %d events, all succeeded\n", count)
 	}
@@ -501,6 +506,13 @@ func smtpDigestBody(body *strings.Builder, item journal.Notification, summary st
 	if FieldShown(fields, "time") && !item.OccurredAt.IsZero() {
 		fmt.Fprintf(body, "Sent: %s\n", cleanSMTPField(item.OccurredAt.Local().Format("2006-01-02 15:04:05 MST")))
 	}
+}
+
+func pluralNoun(count int, singular string) string {
+	if count == 1 {
+		return singular
+	}
+	return singular + "s"
 }
 
 func cleanSMTPField(value string) string {
