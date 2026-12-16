@@ -148,7 +148,11 @@ func parseSMTPRecipients(cfg *config.SMTPConfig) (toAddresses, bccAddresses []st
 }
 
 func transmitSMTP(ctx context.Context, cfg *config.SMTPConfig, toAddresses, bccAddresses []string, message []byte) error {
-	host := strings.TrimSpace(cfg.Host)
+	host, err := config.ResolveSecret(strings.TrimSpace(cfg.Host))
+	if err != nil {
+		return fmt.Errorf("resolve smtp host: %w", err)
+	}
+	host = strings.TrimSpace(host)
 	from, _ := mail.ParseAddress(cfg.From)
 	recipients := append(append(make([]string, 0, len(toAddresses)+len(bccAddresses)), toAddresses...), bccAddresses...)
 	mode := strings.ToLower(strings.TrimSpace(cfg.TLS))
@@ -237,6 +241,11 @@ func transmitSMTP(ctx context.Context, cfg *config.SMTPConfig, toAddresses, bccA
 		}
 	}
 	if cfg.Username != "" {
+		username, err := config.ResolveSecret(cfg.Username)
+		if err != nil {
+			return fmt.Errorf("resolve smtp username: %w", err)
+		}
+		username = strings.TrimSpace(username)
 		password := ""
 		if cfg.Password != "" {
 			password, err = config.ResolveSecret(cfg.Password)
@@ -247,11 +256,11 @@ func transmitSMTP(ctx context.Context, cfg *config.SMTPConfig, toAddresses, bccA
 		if password == "" {
 			return errors.New("smtp password is required when username is configured")
 		}
-		if err := client.Auth(smtp.PlainAuth("", cfg.Username, password, host)); err != nil {
-			log.Trace("notifications", "smtp auth failed", "host", host, "username", cfg.Username, "duration_ms", time.Since(started).Milliseconds(), "error", err.Error())
+		if err := client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
+			log.Trace("notifications", "smtp auth failed", "host", host, "username", username, "duration_ms", time.Since(started).Milliseconds(), "error", err.Error())
 			return fmt.Errorf("smtp authentication: %w", err)
 		}
-		log.Trace("notifications", "smtp auth ok", "host", host, "username", cfg.Username, "duration_ms", time.Since(started).Milliseconds())
+		log.Trace("notifications", "smtp auth ok", "host", host, "username", username, "duration_ms", time.Since(started).Milliseconds())
 	}
 	if err := client.Mail(from.Address); err != nil {
 		return fmt.Errorf("smtp mail from: %w", err)
@@ -458,7 +467,7 @@ func smtpTextBody(cfg *config.SMTPConfig, item journal.Notification, payload smt
 	if cfg != nil && strings.TrimSpace(cfg.Footer) != "" {
 		var raw map[string]any
 		_ = json.Unmarshal([]byte(item.PayloadJSON), &raw)
-		custom := ExpandPlaceholders(cfg.Footer, "smtp", PlaceholderData(item, raw))
+		custom := ExpandPlaceholders(cfg.Footer, "smtp", PlaceholderDataFor(item, raw))
 		fmt.Fprintf(&body, "\n%s\n", strings.TrimSpace(custom))
 	}
 	return body.String()
@@ -502,6 +511,16 @@ func smtpDigestBody(body *strings.Builder, item journal.Notification, summary st
 	}
 	if strings.TrimSpace(summary) != "" && FieldShown(fields, "summary") {
 		fmt.Fprintf(body, "\n%s\n", strings.ReplaceAll(strings.TrimSpace(PrefixDigestStatus(summary)), "\r", ""))
+	}
+	if showDuration, showSize := FieldShown(fields, "duration"), FieldShown(fields, "size"); showDuration || showSize {
+		var raw map[string]any
+		if json.Unmarshal([]byte(item.PayloadJSON), &raw) == nil {
+			if stats := ParseDigestJobStats(raw); len(stats) > 0 {
+				if usage := FormatDigestUsage(stats, showDuration, showSize); usage != "" {
+					fmt.Fprintf(body, "\nTime spent / final size:\n%s\n", usage)
+				}
+			}
+		}
 	}
 	if FieldShown(fields, "time") && !item.OccurredAt.IsZero() {
 		fmt.Fprintf(body, "Sent: %s\n", cleanSMTPField(item.OccurredAt.Local().Format("2006-01-02 15:04:05 MST")))

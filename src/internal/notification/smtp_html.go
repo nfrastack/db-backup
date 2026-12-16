@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 
@@ -207,7 +208,46 @@ func RenderSMTPHTML(fields map[string]bool, footer string, item journal.Notifica
 			}
 			body.WriteString(`</table>`)
 		} else {
-			body.WriteString(`<div class="code">` + html.EscapeString(summary) + `</div>`)
+			body.WriteString(`<div class="code">` + MarkdownToHTMLInline(summary) + `</div>`)
+		}
+		if showDuration, showSize := show("duration"), show("size"); showDuration || showSize {
+			var raw map[string]any
+			if json.Unmarshal([]byte(item.PayloadJSON), &raw) != nil {
+				raw = nil
+			}
+			if stats := ParseDigestJobStats(raw); len(stats) > 0 {
+				var rows strings.Builder
+				for _, stat := range stats {
+					dur, size := "", ""
+					if showDuration && stat.DurationSecs > 0 {
+						dur = FormatDuration(stat.DurationSecs)
+					}
+					if showSize && stat.SizeBytes > 0 {
+						size = FormatBytes(stat.SizeBytes)
+					}
+					if dur == "" && size == "" {
+						continue
+					}
+					rows.WriteString(`<tr><td>` + html.EscapeString(stat.Job) + `</td>`)
+					if showDuration {
+						rows.WriteString(`<td>` + html.EscapeString(dur) + `</td>`)
+					}
+					if showSize {
+						rows.WriteString(`<td>` + html.EscapeString(size) + `</td>`)
+					}
+					rows.WriteString(`</tr>`)
+				}
+				if rows.Len() > 0 {
+					head := `<tr><th>Job</th>`
+					if showDuration {
+						head += `<th>Time spent</th>`
+					}
+					if showSize {
+						head += `<th>Final size</th>`
+					}
+					body.WriteString(`<table>` + head + `</tr>` + rows.String() + `</table>`)
+				}
+			}
 		}
 	}
 	if note != "" {
@@ -219,7 +259,7 @@ func RenderSMTPHTML(fields map[string]bool, footer string, item journal.Notifica
 	if strings.TrimSpace(footer) != "" {
 		var raw map[string]any
 		_ = json.Unmarshal([]byte(item.PayloadJSON), &raw)
-		custom := ExpandPlaceholders(strings.TrimSpace(footer), "html", PlaceholderData(item, raw))
+		custom := ExpandPlaceholders(strings.TrimSpace(footer), "html", PlaceholderDataFor(item, raw))
 		body.WriteString(`<div class="footer">` + html.EscapeString(custom) + `</div>`)
 	}
 	body.WriteString(`</div>`)
@@ -261,8 +301,29 @@ func htmlDocument(title, inner string) string {
 }
 
 func HTMLWrapText(text string) string {
-	inner := `<div class="wrap"><div class="code">` + html.EscapeString(strings.TrimSpace(text)) + `</div></div>`
+	inner := `<div class="wrap"><div class="code">` + MarkdownToHTMLInline(strings.TrimSpace(text)) + `</div></div>`
 	return htmlDocument("db-backup notification", inner)
+}
+
+var (
+	markdownCode  = regexp.MustCompile("`([^`\n]+)`")
+	markdownBold  = regexp.MustCompile(`\*\*(.+?)\*\*`)
+	markdownBoldU = regexp.MustCompile(`__([^_\n]+)__`)
+)
+
+func MarkdownToHTMLInline(text string) string {
+	out := html.EscapeString(text)
+	out = markdownCode.ReplaceAllString(out, `<code>$1</code>`)
+	out = markdownBold.ReplaceAllString(out, `<b>$1</b>`)
+	out = markdownBoldU.ReplaceAllString(out, `<b>$1</b>`)
+	return out
+}
+
+func StripMarkdownMarkers(text string) string {
+	out := markdownCode.ReplaceAllString(text, "$1")
+	out = markdownBold.ReplaceAllString(out, "$1")
+	out = markdownBoldU.ReplaceAllString(out, "$1")
+	return out
 }
 
 type digestJobRow struct {
