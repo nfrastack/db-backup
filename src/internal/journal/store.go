@@ -1620,7 +1620,7 @@ func (s *Store) FailedTaskEvents(ctx context.Context, runID string) ([]FailedTas
 	return events, rows.Err()
 }
 
-func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey string, now, since time.Time, allowEmpty bool, summary string, includeTasks bool) (string, int, error) {
+func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey string, now, since time.Time, allowEmpty bool, summary string, includeTasks bool, customSummary ...bool) (string, int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", 0, fmt.Errorf("begin notification digest batch: %w", err)
@@ -1671,7 +1671,7 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	now = now.UTC()
 	eventKey := "digest-empty:" + strconv.FormatInt(now.UnixNano(), 10)
 	if len(items) > 0 {
-		eventKey = "digest:" + strconv.FormatInt(items[0].id, 10)
+		eventKey = "digest:" + strconv.FormatInt(items[0].id, 10) + ":" + strconv.FormatInt(now.UnixNano(), 10)
 	}
 	problems := 0
 	jobs := map[string]bool{}
@@ -1719,12 +1719,16 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 			summary = digestSummary(shown)
 		}
 	}
-	payload, err := json.Marshal(map[string]any{
+	payloadMap := map[string]any{
 		"message": summary, "count": len(shown), "problems": problems,
 		"jobs": len(jobs), "runs": len(runs),
 		"job_stats": digestJobStats(usage, usageOrder),
 		"since":     since.UTC().Format(time.RFC3339), "until": now.UTC().Format(time.RFC3339),
-	})
+	}
+	if len(customSummary) > 0 && customSummary[0] {
+		payloadMap["custom_summary"] = true
+	}
+	payload, err := json.Marshal(payloadMap)
 	if err != nil {
 		return "", 0, fmt.Errorf("encode notification digest: %w", err)
 	}
