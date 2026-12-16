@@ -7,6 +7,7 @@ package notification
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +70,56 @@ func PlaceholderData(item journal.Notification, payload map[string]any) map[stri
 		}
 	}
 	return data
+}
+
+func PlaceholderDataFor(item journal.Notification, payload map[string]any) map[string]string {
+	if item.Type == journal.EventDigestReady {
+		return DigestPlaceholderData(item, payload)
+	}
+	return PlaceholderData(item, payload)
+}
+
+func DigestPlaceholderData(item journal.Notification, payload map[string]any) map[string]string {
+	data := PlaceholderData(item, payload)
+	stats := ParseDigestJobStats(payload)
+	names := make([]string, 0, len(stats))
+	var total int64
+	for _, stat := range stats {
+		names = append(names, stat.Job)
+		total += stat.SizeBytes
+	}
+	overlayDigestPlaceholders(data, names, total,
+		digestUsageInt(payload["count"]), digestUsageInt(payload["problems"]),
+		digestUsageInt(payload["runs"]))
+	if jobs, ok := payload["jobs"]; ok {
+		data["jobs"] = strconv.FormatInt(digestUsageInt(jobs), 10)
+	}
+	return data
+}
+
+func overlayDigestPlaceholders(data map[string]string, jobs []string, sizeBytes, count, problems, runs int64) {
+	if len(jobs) > 0 {
+		data["jobname"] = strings.Join(jobs, ", ")
+		data["job"] = data["jobname"]
+		data["jobs"] = strconv.Itoa(len(jobs))
+	}
+	if sizeBytes > 0 {
+		data["size"] = FormatBytes(sizeBytes)
+		data["size_bytes"] = strconv.FormatInt(sizeBytes, 10)
+	}
+	data["count"] = strconv.FormatInt(count, 10)
+	data["problems"] = strconv.FormatInt(problems, 10)
+	if runs > 0 {
+		data["runs"] = strconv.FormatInt(runs, 10)
+	}
+	switch {
+	case problems > 0:
+		data["status"] = fmt.Sprintf("%d failed", problems)
+	case count == 0:
+		data["status"] = "no new events"
+	default:
+		data["status"] = "all succeeded"
+	}
 }
 
 func ExpandPlaceholders(text, channel string, data map[string]string) string {
