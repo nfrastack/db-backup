@@ -10,6 +10,7 @@
        - mattermost provider (supporter)
        - ntfy provider (supporter)
        - rocketchat provider (supporter)
+       - slack provider (supporter)
        - smtp provider
        - teams provider (supporter)
        - telegram provider (supporter)
