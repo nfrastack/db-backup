@@ -162,7 +162,7 @@ func flushDigests(ctx context.Context, store *journal.Store, resolver Destinatio
 		if err != nil {
 			return err
 		}
-		eventKey, _, err := store.CreateDigestBatch(ctx, batch.Channel, batch.DestinationKey, now, since, schedule.sendWhen == "always", summary, schedule.tasks)
+		eventKey, _, err := store.CreateDigestBatch(ctx, batch.Channel, batch.DestinationKey, now, since, schedule.sendWhen == "always", summary, schedule.tasks, summary != "")
 		if err != nil {
 			return err
 		}
@@ -217,7 +217,26 @@ func renderDigestSummary(cfg map[string]any, events []journal.DigestEvent, since
 	if err := messageTemplate.Execute(&rendered, data); err != nil {
 		return "", fmt.Errorf("render digest template: %w", err)
 	}
-	return rendered.String(), nil
+	seen := map[string]bool{}
+	seenRuns := map[string]bool{}
+	var jobs []string
+	var total, runs int64
+	for _, value := range values {
+		if name, _ := value["JobName"].(string); name != "" && !seen[name] {
+			seen[name] = true
+			jobs = append(jobs, name)
+		}
+		if payload, ok := value["Payload"].(map[string]any); ok {
+			total += PayloadSize(payload)
+		}
+		if runID, _ := value["RunID"].(string); runID != "" && !seenRuns[runID] {
+			seenRuns[runID] = true
+			runs++
+		}
+	}
+	overlay := map[string]string{}
+	overlayDigestPlaceholders(overlay, jobs, total, int64(len(events)), int64(problems), runs)
+	return ExpandPlaceholders(rendered.String(), "", overlay), nil
 }
 
 type digestSchedule struct {
