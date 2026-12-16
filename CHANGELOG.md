@@ -12,6 +12,7 @@
        - rocketchat provider (supporter)
        - slack provider (supporter)
        - smtp provider
+         - theme support - default, plain, +custom css (supporter)
        - teams provider (supporter)
        - telegram provider (supporter)
        - uptime kuma monitor provider (supporter)

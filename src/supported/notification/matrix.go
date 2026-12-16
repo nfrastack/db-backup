@@ -73,10 +73,7 @@ func (matrixProvider) Send(ctx context.Context, cfg map[string]any, item journal
 		url.PathEscape(room) + "/send/m.room.message/" + url.PathEscape(item.EventKey)
 	query := url.Values{}
 	query.Set("access_token", token)
-	format := strings.ToLower(strings.TrimSpace(decoded.Format))
-	if format == "" {
-		format = "html"
-	}
+	format := core.EffectiveFormat("matrix", cfg)
 	if format != "html" && format != "plain" {
 		return fmt.Errorf("matrix format must be html or plain, got %q", decoded.Format)
 	}

@@ -33,6 +33,8 @@ type smtpDestinationConfig struct {
 	Subject  string `yaml:"subject,omitempty"`
 	Template string `yaml:"template,omitempty"`
 	Format   string `yaml:"format,omitempty"`
+	Theme    string `yaml:"theme,omitempty"`
+	ThemeCSS string `yaml:"theme_css,omitempty"`
 	HTML     bool   `yaml:"html,omitempty"`
 	Footer   string `yaml:"footer,omitempty"`
 }
@@ -64,24 +66,21 @@ func (smtpProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	if err != nil {
 		return err
 	}
-	format := strings.ToLower(strings.TrimSpace(decoded.Format))
-	if format == "" {
-		if decoded.HTML {
-			format = "html"
-		} else {
-			format = "plain"
-		}
-	}
+	format := core.EffectiveFormat("smtp", cfg)
 	if format != "html" && format != "plain" {
 		return fmt.Errorf("smtp format must be html or plain, got %q", decoded.Format)
 	}
 	if format == "html" {
+		theme, err := core.ParseSMTPTheme(decoded.Theme, decoded.ThemeCSS)
+		if err != nil {
+			return err
+		}
 		_, custom := cfg["template"]
 		var document string
 		if custom {
-			document = core.HTMLWrapText(text)
+			document = core.HTMLWrapText(text, theme)
 		} else {
-			_, document = core.RenderSMTPHTML(core.DestinationFields(cfg), decoded.Footer, item)
+			_, document = core.RenderSMTPHTML(core.DestinationFields(cfg), decoded.Footer, item, theme)
 		}
 		return core.SendSMTPCustomHTML(ctx, smtpCfg, item, subject, text, document)
 	}

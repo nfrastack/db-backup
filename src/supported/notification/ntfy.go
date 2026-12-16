@@ -70,10 +70,7 @@ func (ntfyProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	if err != nil {
 		return err
 	}
-	format := strings.ToLower(strings.TrimSpace(decoded.Format))
-	if format == "" {
-		format = "markdown"
-	}
+	format := core.EffectiveFormat("ntfy", cfg)
 	if format != "markdown" && format != "plain" {
 		return fmt.Errorf("ntfy format must be markdown or plain, got %q", decoded.Format)
 	}

@@ -103,10 +103,8 @@ func overlayDigestPlaceholders(data map[string]string, jobs []string, sizeBytes,
 		data["job"] = data["jobname"]
 		data["jobs"] = strconv.Itoa(len(jobs))
 	}
-	if sizeBytes > 0 {
-		data["size"] = FormatBytes(sizeBytes)
-		data["size_bytes"] = strconv.FormatInt(sizeBytes, 10)
-	}
+	data["size"] = FormatBytes(sizeBytes)
+	data["size_bytes"] = strconv.FormatInt(sizeBytes, 10)
 	data["count"] = strconv.FormatInt(count, 10)
 	data["problems"] = strconv.FormatInt(problems, 10)
 	if runs > 0 {
@@ -120,6 +118,47 @@ func overlayDigestPlaceholders(data map[string]string, jobs []string, sizeBytes,
 	default:
 		data["status"] = "all succeeded"
 	}
+}
+
+func EffectiveFormat(provider string, cfg map[string]any) string {
+	format, _ := cfg["format"].(string)
+	if normalized := strings.ToLower(strings.TrimSpace(format)); normalized != "" {
+		return normalized
+	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "matrix":
+		return "html"
+	case "ntfy":
+		return "markdown"
+	case "smtp":
+		if html, _ := cfg["html"].(bool); html {
+			return "html"
+		}
+		return "plain"
+	default:
+		return ""
+	}
+}
+
+func DeliveryTag(item journal.Notification, format, theme string) string {
+	parts := []string{"dbb"}
+	if item.Channel != "" {
+		parts = append(parts, item.Channel)
+	}
+	if item.EventKey != "" {
+		parts = append(parts, item.EventKey)
+	}
+	detail := strings.TrimSpace(format)
+	if strings.EqualFold(detail, "html") {
+		detail = "html"
+		if strings.TrimSpace(theme) != "" {
+			detail += "/" + strings.TrimSpace(theme)
+		}
+	}
+	if detail != "" {
+		parts = append(parts, "["+detail+"]")
+	}
+	return strings.Join(parts, " ")
 }
 
 func ExpandPlaceholders(text, channel string, data map[string]string) string {

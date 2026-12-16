@@ -172,7 +172,11 @@ func communityText(item journal.Notification, payload map[string]any, fields map
 		}
 	} else if isDigest {
 		if message, ok := payload["message"].(string); ok && message != "" {
-			text += "\n\n" + message
+			if custom, _ := payload["custom_summary"].(bool); custom {
+				text += "\n\n" + message
+			} else {
+				text += "\n\n" + core.PrefixDigestStatus(message)
+			}
 		}
 	}
 	if isTest {
@@ -354,6 +358,13 @@ func notificationTemplateData(cfg map[string]any, item journal.Notification) map
 		custom = core.ExpandPlaceholders(strings.TrimSpace(custom), item.Channel, core.PlaceholderDataFor(item, payload))
 		text += "\n\n" + custom
 	}
+	provider, _ := cfg["type"].(string)
+	format := core.EffectiveFormat(provider, cfg)
+	theme, _ := cfg["theme"].(string)
+	if strings.ToLower(strings.TrimSpace(provider)) != "smtp" {
+		theme = ""
+	}
+	text += "\n\n" + core.DeliveryTag(item, format, theme)
 	return map[string]any{
 		"EventID": item.EventKey, "Type": item.Type, "OccurredAt": item.OccurredAt,
 		"Severity": item.Severity, "RunID": item.RunID, "JobName": item.JobName,

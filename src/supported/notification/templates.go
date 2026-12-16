@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"text/template"
 
 	core "github.com/nfrastack/db-backup/internal/notification"
@@ -68,7 +69,7 @@ func destinationText(cfg map[string]any, item journal.Notification) (string, err
 		Test bool `json:"test"`
 	}
 	_ = json.Unmarshal([]byte(item.PayloadJSON), &testFlag)
-	if trailer := core.TrailerText(testFlag.Test); trailer != "" {
+	if trailer := core.TrailerText(testFlag.Test); trailer != "" && !strings.Contains(text, trailer) {
 		text += "\n\n" + trailer
 	}
 	return text, nil

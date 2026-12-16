@@ -88,6 +88,9 @@ func validateNotifications(profile *config.NotificationConfig) error {
 		if err := validateDestinationFormat(name, providerType, cfg); err != nil {
 			return err
 		}
+		if err := validateDestinationTheme(name, providerType, cfg); err != nil {
+			return err
+		}
 		if _, _, _, err := decodeDigest(cfg); err != nil {
 			return fmt.Errorf("notification destination %q: %w", name, err)
 		}
@@ -135,6 +138,34 @@ func validateDestinationFormat(name, providerType string, cfg map[string]any) er
 		}
 	}
 	return fmt.Errorf("notification destination %q: invalid format %q for provider %q (want %s)", name, format, providerType, strings.Join(allowed, " or "))
+}
+
+func validateDestinationTheme(name, providerType string, cfg map[string]any) error {
+	raw, ok := cfg["theme"]
+	if !ok || raw == nil {
+		return nil
+	}
+	if !core.ProviderExists(providerType) {
+		return nil
+	}
+	theme, ok := raw.(string)
+	if !ok {
+		return fmt.Errorf("notification destination %q: theme must be a string", name)
+	}
+	if strings.TrimSpace(theme) == "" {
+		return nil
+	}
+	if providerType != "smtp" {
+		return fmt.Errorf("notification destination %q: theme is not supported for provider %q", name, providerType)
+	}
+	normalized := strings.ToLower(strings.TrimSpace(theme))
+	if normalized == "" || normalized == "default" {
+		normalized = "retro"
+	}
+	if normalized != "retro" && normalized != "clean" && normalized != "modern" && normalized != "custom" {
+		return fmt.Errorf("notification destination %q: invalid theme %q for provider %q (want retro, clean, modern or custom)", name, theme, providerType)
+	}
+	return nil
 }
 
 var communityLicenseWarned = struct {

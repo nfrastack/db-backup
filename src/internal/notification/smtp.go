@@ -27,18 +27,41 @@ import (
 	"github.com/nfrastack/db-backup/internal/log"
 )
 
+func smtpFormat(cfg *config.SMTPConfig) (string, error) {
+	format := strings.ToLower(strings.TrimSpace(cfg.Format))
+	if format == "" {
+		if cfg.HTML {
+			format = "html"
+		} else {
+			format = "plain"
+		}
+	}
+	if format != "html" && format != "plain" {
+		return "", fmt.Errorf("smtp format must be html or plain, got %q", cfg.Format)
+	}
+	return format, nil
+}
+
 func SendSMTP(ctx context.Context, cfg *config.SMTPConfig, item journal.Notification) error {
 	cfg = communitySMTPConfig(cfg)
 	toAddresses, bccAddresses, err := parseSMTPRecipients(cfg)
 	if err != nil {
 		return err
 	}
-	if cfg.HTML {
+	format, err := smtpFormat(cfg)
+	if err != nil {
+		return err
+	}
+	if format == "html" {
 		status := item.Status
 		if status == "" {
 			status = item.Type
 		}
-		subject, document := RenderSMTPHTML(cfg.Fields, cfg.Footer, item)
+		theme, err := ParseSMTPTheme(cfg.Theme, cfg.ThemeCSS)
+		if err != nil {
+			return err
+		}
+		subject, document := RenderSMTPHTML(cfg.Fields, cfg.Footer, item, theme)
 		payload := parseSMTPPayload(item)
 		text := smtpTextBody(cfg, item, payload, status)
 		return transmitSMTP(ctx, cfg, toAddresses, bccAddresses, smtpMultipartMessage(cfg, item, toAddresses, subject, text, document))
@@ -101,14 +124,13 @@ func communitySMTPConfig(cfg *config.SMTPConfig) *config.SMTPConfig {
 	if cfg == nil || license.Edition() != "community" {
 		return cfg
 	}
-	if !cfg.HTML && len(cfg.Fields) == 0 {
+	if len(cfg.Fields) == 0 {
 		return cfg
 	}
 	communitySMTPWarnOnce.Do(func() {
-		log.Warn("notifications", "community ignores custom smtp presentation: html and fields require a supporter license")
+		log.Warn("notifications", "community ignores custom smtp fields: field selection requires a supporter license")
 	})
 	stripped := *cfg
-	stripped.HTML = false
 	stripped.Fields = nil
 	return &stripped
 }
@@ -469,6 +491,10 @@ func smtpTextBody(cfg *config.SMTPConfig, item journal.Notification, payload smt
 		_ = json.Unmarshal([]byte(item.PayloadJSON), &raw)
 		custom := ExpandPlaceholders(cfg.Footer, "smtp", PlaceholderDataFor(item, raw))
 		fmt.Fprintf(&body, "\n%s\n", strings.TrimSpace(custom))
+	}
+	if cfg != nil {
+		format, _ := smtpFormat(cfg)
+		fmt.Fprintf(&body, "\n%s\n", DeliveryTag(item, format, cfg.Theme))
 	}
 	return body.String()
 }

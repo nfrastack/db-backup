@@ -6,6 +6,7 @@ package notification
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/mail"
@@ -18,16 +19,80 @@ import (
 	"github.com/nfrastack/db-backup/internal/license"
 )
 
-const (
-	htmlBg     = "#020a02"
-	htmlAmber  = "#ffb000"
-	htmlGreen  = "#3ddc3d"
-	htmlGreen2 = "#5cff5c"
-	htmlBorder = "#2ab02a"
-	htmlRed    = "#dc2626"
-)
+const maxCustomCSS = 16384
 
-func RenderSMTPHTML(fields map[string]bool, footer string, item journal.Notification) (subject, document string) {
+type htmlPalette struct {
+	bg, title, text, textDim, border, red string
+	metaBg, codeBg, badgeText             string
+}
+
+var nfrastackPalette = htmlPalette{
+	bg: "#020a02", title: "#ffb000", text: "#3ddc3d", textDim: "#5cff5c",
+	border: "#2ab02a", red: "#dc2626",
+	metaBg: "rgba(13,90,13,0.4)", codeBg: "rgba(13,90,13,0.55)", badgeText: "#020a02",
+}
+
+var plainPalette = htmlPalette{
+	bg: "#ffffff", title: "#111827", text: "#1f2937", textDim: "#374151",
+	border: "#d1d5db", red: "#b91c1c",
+	metaBg: "#f3f4f6", codeBg: "#f3f4f6", badgeText: "#ffffff",
+}
+
+var modernPalette = htmlPalette{
+	bg: "#ffffff", title: "#1e293b", text: "#334155", textDim: "#475569",
+	border: "#cbd5e1", red: "#b91c1c",
+	metaBg: "#f1f5f9", codeBg: "#f1f5f9", badgeText: "#ffffff",
+}
+
+type SMTPTheme struct {
+	Name    string
+	Palette htmlPalette
+	CSS     string
+}
+
+func ParseSMTPTheme(name, css string) (SMTPTheme, error) {
+	normalized := strings.ToLower(strings.TrimSpace(name))
+	if normalized == "" || normalized == "default" {
+		normalized = "retro"
+	}
+	var palette htmlPalette
+	switch normalized {
+	case "retro":
+		palette = nfrastackPalette
+	case "clean":
+		palette = plainPalette
+	case "modern":
+		palette = modernPalette
+	case "custom":
+		palette = plainPalette
+	default:
+		return SMTPTheme{}, fmt.Errorf("unknown smtp theme %q (want retro, clean, modern or custom)", name)
+	}
+	if strings.TrimSpace(css) != "" {
+		resolved, err := config.ResolveSecret(css)
+		if err != nil {
+			return SMTPTheme{}, fmt.Errorf("resolve smtp css: %w", err)
+		}
+		css = strings.TrimSpace(resolved)
+	}
+	if normalized == "custom" && css == "" {
+		return SMTPTheme{}, errors.New("smtp theme custom requires theme_css")
+	}
+	if css != "" {
+		if license.Edition() == "community" {
+			return SMTPTheme{}, errors.New("custom smtp css requires a supporter license")
+		}
+		if strings.Contains(strings.ToLower(css), "</style") {
+			return SMTPTheme{}, errors.New("custom smtp css must not contain </style>")
+		}
+		if len(css) > maxCustomCSS {
+			return SMTPTheme{}, fmt.Errorf("custom smtp css exceeds %d characters", maxCustomCSS)
+		}
+	}
+	return SMTPTheme{Name: normalized, Palette: palette, CSS: css}, nil
+}
+
+func RenderSMTPHTML(fields map[string]bool, footer string, item journal.Notification, theme SMTPTheme) (subject, document string) {
 	payload := parseSMTPPayload(item)
 	status := item.Status
 	if status == "" {
@@ -208,7 +273,7 @@ func RenderSMTPHTML(fields map[string]bool, footer string, item journal.Notifica
 			}
 			body.WriteString(`</table>`)
 		} else {
-			body.WriteString(`<div class="code">` + MarkdownToHTMLInline(summary) + `</div>`)
+			body.WriteString(`<div class="prose">` + ConvertDigestMarkers(MarkdownToHTMLInline(summary)) + `</div>`)
 		}
 		if showDuration, showSize := show("duration"), show("size"); showDuration || showSize {
 			var raw map[string]any
@@ -262,12 +327,33 @@ func RenderSMTPHTML(fields map[string]bool, footer string, item journal.Notifica
 		custom := ExpandPlaceholders(strings.TrimSpace(footer), "html", PlaceholderDataFor(item, raw))
 		body.WriteString(`<div class="footer">` + html.EscapeString(custom) + `</div>`)
 	}
+	body.WriteString(`<div class="footer">` + html.EscapeString(DeliveryTag(item, "html", theme.Name)) + `</div>`)
 	body.WriteString(`</div>`)
-	document = htmlDocument(title, body.String())
+	document = htmlDocument(title, body.String(), theme)
 	return subject, document
 }
 
-func htmlDocument(title, inner string) string {
+func htmlDocument(title, inner string, theme SMTPTheme) string {
+	pal := theme.Palette
+	style := `  body { margin: 0; padding: 0; background: ` + pal.bg + `; color: ` + pal.text + `; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Courier New", monospace; -webkit-text-size-adjust: 100%; }
+  .wrap { max-width: 560px; width: 100%; margin: 0 auto; padding: 32px 24px; background: ` + pal.bg + `; box-sizing: border-box; }
+  h1 { color: ` + pal.title + `; font-size: 22px; margin: 0 0 18px 0; font-weight: 700; letter-spacing: 0.5px; word-break: break-word; overflow-wrap: anywhere; }
+  p { color: ` + pal.textDim + `; font-size: 15px; line-height: 1.6; margin: 0 0 14px 0; word-break: break-word; overflow-wrap: anywhere; }
+  .meta { background: ` + pal.metaBg + `; border: 1px solid ` + pal.border + `; border-radius: 4px; padding: 12px 16px; margin: 18px 0; font-size: 13px; color: ` + pal.textDim + `; word-break: break-all; overflow-wrap: anywhere; }
+  .meta b { color: ` + pal.title + `; font-weight: 600; }
+  .code { background: ` + pal.codeBg + `; border: 1px solid ` + pal.border + `; border-radius: 4px; padding: 12px 14px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; color: ` + pal.textDim + `; margin: 0 0 18px 0; white-space: pre-wrap; word-break: break-word; }
+  .prose { background: ` + pal.metaBg + `; border: 1px solid ` + pal.border + `; border-radius: 4px; padding: 12px 14px; font-size: 14px; line-height: 1.65; color: ` + pal.text + `; margin: 0 0 18px 0; white-space: pre-wrap; word-break: break-word; }
+  .prose b { color: ` + pal.title + `; }
+  .prose code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; background: ` + pal.codeBg + `; padding: 1px 5px; border-radius: 3px; }
+  .footer { font-size: 12px; color: ` + pal.textDim + `; line-height: 1.7; margin-top: 28px; border-top: 1px solid ` + pal.border + `; padding-top: 12px; }
+  .badge { display: inline-block; padding: 2px 8px; background: ` + pal.title + `; color: ` + pal.badgeText + `; font-size: 11px; font-weight: 700; border-radius: 3px; letter-spacing: 1px; text-transform: uppercase; }
+  .badge.bad { background: ` + pal.red + `; color: #ffffff; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 18px 0; }
+  th { text-align: left; color: ` + pal.title + `; border: 1px solid ` + pal.border + `; padding: 6px 10px; background: ` + pal.metaBg + `; }
+  td { border: 1px solid ` + pal.border + `; padding: 6px 10px; color: ` + pal.textDim + `; vertical-align: top; }`
+	if theme.CSS != "" {
+		style += "\n" + theme.CSS
+	}
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -275,19 +361,7 @@ func htmlDocument(title, inner string) string {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>` + html.EscapeString(title) + `</title>
 <style>
-  body { margin: 0; padding: 0; background: ` + htmlBg + `; color: ` + htmlGreen + `; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Courier New", monospace; -webkit-text-size-adjust: 100%; }
-  .wrap { max-width: 560px; width: 100%; margin: 0 auto; padding: 32px 24px; background: ` + htmlBg + `; box-sizing: border-box; }
-  h1 { color: ` + htmlAmber + `; font-size: 22px; margin: 0 0 18px 0; font-weight: 700; letter-spacing: 0.5px; word-break: break-word; overflow-wrap: anywhere; }
-  p { color: ` + htmlGreen2 + `; font-size: 15px; line-height: 1.6; margin: 0 0 14px 0; word-break: break-word; overflow-wrap: anywhere; }
-  .meta { background: rgba(13,90,13,0.4); border: 1px solid ` + htmlBorder + `; border-radius: 4px; padding: 12px 16px; margin: 18px 0; font-size: 13px; color: ` + htmlGreen2 + `; word-break: break-all; overflow-wrap: anywhere; }
-  .meta b { color: ` + htmlAmber + `; font-weight: 600; }
-  .code { background: rgba(13,90,13,0.55); border: 1px solid ` + htmlBorder + `; border-radius: 4px; padding: 12px 14px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; color: ` + htmlGreen2 + `; margin: 0 0 18px 0; white-space: pre-wrap; word-break: break-word; }
-  .footer { font-size: 12px; color: ` + htmlGreen2 + `; line-height: 1.7; margin-top: 28px; border-top: 1px solid ` + htmlBorder + `; padding-top: 12px; }
-  .badge { display: inline-block; padding: 2px 8px; background: ` + htmlAmber + `; color: ` + htmlBg + `; font-size: 11px; font-weight: 700; border-radius: 3px; letter-spacing: 1px; text-transform: uppercase; }
-  .badge.bad { background: ` + htmlRed + `; color: #ffffff; }
-  table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 18px 0; }
-  th { text-align: left; color: ` + htmlAmber + `; border: 1px solid ` + htmlBorder + `; padding: 6px 10px; background: rgba(13,90,13,0.4); }
-  td { border: 1px solid ` + htmlBorder + `; padding: 6px 10px; color: ` + htmlGreen2 + `; vertical-align: top; }
+` + style + `
   @media only screen and (max-width: 1000px) {
     .wrap { padding: 20px 16px !important; }
     h1 { font-size: 19px !important; }
@@ -300,9 +374,9 @@ func htmlDocument(title, inner string) string {
 </html>`
 }
 
-func HTMLWrapText(text string) string {
-	inner := `<div class="wrap"><div class="code">` + MarkdownToHTMLInline(strings.TrimSpace(text)) + `</div></div>`
-	return htmlDocument("db-backup notification", inner)
+func HTMLWrapText(text string, theme SMTPTheme) string {
+	inner := `<div class="wrap"><div class="prose">` + ConvertDigestMarkers(MarkdownToHTMLInline(strings.TrimSpace(text))) + `</div></div>`
+	return htmlDocument("db-backup notification", inner, theme)
 }
 
 var (
@@ -317,6 +391,20 @@ func MarkdownToHTMLInline(text string) string {
 	out = markdownBold.ReplaceAllString(out, `<b>$1</b>`)
 	out = markdownBoldU.ReplaceAllString(out, `<b>$1</b>`)
 	return out
+}
+
+func ConvertDigestMarkers(html string) string {
+	lines := strings.Split(html, "\n")
+	for i, line := range lines {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "[OK] "); ok {
+			lines[i] = `<span class="badge">OK</span> ` + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "[OK] "))
+			_ = rest
+		} else if strings.HasPrefix(strings.TrimSpace(line), "[FAIL] ") {
+			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "[FAIL] "))
+			lines[i] = `<span class="badge bad">FAIL</span> ` + rest
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func StripMarkdownMarkers(text string) string {
