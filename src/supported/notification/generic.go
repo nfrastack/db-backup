@@ -224,7 +224,11 @@ func supporterText(item journal.Notification, payload map[string]any, fields map
 			fmt.Fprintf(&text, "\nWindow: %s", window)
 		}
 		if message := str("message"); message != "" && show("summary") {
-			text.WriteString("\n\n" + core.PrefixDigestStatus(message))
+			if custom, _ := payload["custom_summary"].(bool); custom {
+				text.WriteString("\n\n" + message)
+			} else {
+				text.WriteString("\n\n" + core.PrefixDigestStatus(message))
+			}
 		}
 		if showDuration, showSize := show("duration"), show("size"); showDuration || showSize {
 			if usage := core.FormatDigestUsage(core.ParseDigestJobStats(payload), showDuration, showSize); usage != "" {
@@ -347,7 +351,7 @@ func notificationTemplateData(cfg map[string]any, item journal.Notification) map
 		text += "\n\n" + trailer
 	}
 	if custom, _ := cfg["footer"].(string); strings.TrimSpace(custom) != "" {
-		custom = core.ExpandPlaceholders(strings.TrimSpace(custom), item.Channel, core.PlaceholderData(item, payload))
+		custom = core.ExpandPlaceholders(strings.TrimSpace(custom), item.Channel, core.PlaceholderDataFor(item, payload))
 		text += "\n\n" + custom
 	}
 	return map[string]any{

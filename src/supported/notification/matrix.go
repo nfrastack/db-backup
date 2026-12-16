@@ -23,12 +23,14 @@ import (
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
+	core "github.com/nfrastack/db-backup/internal/notification"
 )
 
 type matrixConfig struct {
 	URL     string            `yaml:"url"`
 	Room    string            `yaml:"room"`
 	Token   string            `yaml:"token"`
+	Format  string            `yaml:"format"`
 	TLS     *config.TLSConfig `yaml:"tls"`
 	Timeout string            `yaml:"timeout"`
 }
@@ -71,11 +73,18 @@ func (matrixProvider) Send(ctx context.Context, cfg map[string]any, item journal
 		url.PathEscape(room) + "/send/m.room.message/" + url.PathEscape(item.EventKey)
 	query := url.Values{}
 	query.Set("access_token", token)
+	format := strings.ToLower(strings.TrimSpace(decoded.Format))
+	if format == "" {
+		format = "html"
+	}
+	if format != "html" && format != "plain" {
+		return fmt.Errorf("matrix format must be html or plain, got %q", decoded.Format)
+	}
 	var formatted strings.Builder
-	parts := strings.SplitN(text, "\n", 2)
-	formatted.WriteString("<strong>" + html.EscapeString(parts[0]) + "</strong>")
-	if len(parts) > 1 {
-		lines := strings.Split(parts[1], "\n")
+	rawParts := strings.SplitN(text, "\n", 2)
+	formatted.WriteString("<strong>" + html.EscapeString(core.StripMarkdownMarkers(rawParts[0])) + "</strong>")
+	if len(rawParts) > 1 {
+		lines := strings.Split(core.MarkdownToHTMLInline(rawParts[1]), "\n")
 		for len(lines) > 0 && lines[len(lines)-1] == "" {
 			lines = lines[:len(lines)-1]
 		}
@@ -83,28 +92,33 @@ func (matrixProvider) Send(ctx context.Context, cfg map[string]any, item journal
 		for _, line := range lines {
 			trimmed := strings.TrimSpace(line)
 			if rest, ok := strings.CutPrefix(trimmed, "[OK] "); ok {
-				rendered = append(rendered, "<font color=\"#16a34a\">\u2705 OK</font> "+html.EscapeString(rest))
+				rendered = append(rendered, "<font color=\"#16a34a\">\u2705 OK</font> "+rest)
 				continue
 			}
 			if rest, ok := strings.CutPrefix(trimmed, "[FAIL] "); ok {
-				rendered = append(rendered, "<font color=\"#dc2626\">\u274C FAIL</font> "+html.EscapeString(rest))
+				rendered = append(rendered, "<font color=\"#dc2626\">\u274C FAIL</font> "+rest)
 				continue
 			}
 			if detail, isDetail := strings.CutPrefix(trimmed, "failed: "); isDetail && strings.HasPrefix(line, " ") {
-				rendered = append(rendered, "<font color=\"#dc2626\">"+html.EscapeString(detail)+"</font>")
+				rendered = append(rendered, "<font color=\"#dc2626\">"+detail+"</font>")
 				continue
 			}
 			if rest, ok := strings.CutPrefix(line, "Error: "); ok {
-				rendered = append(rendered, "Error: <code>"+html.EscapeString(rest)+"</code>")
+				rendered = append(rendered, "Error: <code>"+rest+"</code>")
 				continue
 			}
-			rendered = append(rendered, html.EscapeString(line))
+			rendered = append(rendered, line)
 		}
 		if len(rendered) > 0 {
 			formatted.WriteString("<br>" + strings.Join(rendered, "<br>"))
 		}
 	}
-	body, err := json.Marshal(map[string]string{"msgtype": "m.text", "body": text, "format": "org.matrix.custom.html", "formatted_body": formatted.String()})
+	message := map[string]string{"msgtype": "m.text", "body": text}
+	if format == "html" {
+		message["format"] = "org.matrix.custom.html"
+		message["formatted_body"] = formatted.String()
+	}
+	body, err := json.Marshal(message)
 	if err != nil {
 		return fmt.Errorf("marshal matrix message: %w", err)
 	}

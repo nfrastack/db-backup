@@ -32,6 +32,7 @@ type smtpDestinationConfig struct {
 	TLS      string `yaml:"tls,omitempty"`
 	Subject  string `yaml:"subject,omitempty"`
 	Template string `yaml:"template,omitempty"`
+	Format   string `yaml:"format,omitempty"`
 	HTML     bool   `yaml:"html,omitempty"`
 	Footer   string `yaml:"footer,omitempty"`
 }
@@ -63,7 +64,18 @@ func (smtpProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	if err != nil {
 		return err
 	}
-	if decoded.HTML {
+	format := strings.ToLower(strings.TrimSpace(decoded.Format))
+	if format == "" {
+		if decoded.HTML {
+			format = "html"
+		} else {
+			format = "plain"
+		}
+	}
+	if format != "html" && format != "plain" {
+		return fmt.Errorf("smtp format must be html or plain, got %q", decoded.Format)
+	}
+	if format == "html" {
 		_, custom := cfg["template"]
 		var document string
 		if custom {
@@ -112,7 +124,9 @@ func smtpSubject(override string, item journal.Notification) (string, error) {
 		return rendered, nil
 	}
 	if strings.TrimSpace(override) != "" {
-		return override, nil
+		var overridePayload map[string]any
+		_ = json.Unmarshal([]byte(item.PayloadJSON), &overridePayload)
+		return core.ExpandPlaceholders(override, "", core.PlaceholderDataFor(item, overridePayload)), nil
 	}
 	status := item.Status
 	if status == "" {
@@ -162,5 +176,5 @@ func renderSMTPSubject(raw string, item journal.Notification) (string, error) {
 	// Subjects are plain-text headers on every channel: strip formatting.
 	var subjectPayload map[string]any
 	_ = json.Unmarshal([]byte(item.PayloadJSON), &subjectPayload)
-	return core.ExpandPlaceholders(rendered.String(), "", core.PlaceholderData(item, subjectPayload)), nil
+	return core.ExpandPlaceholders(rendered.String(), "", core.PlaceholderDataFor(item, subjectPayload)), nil
 }

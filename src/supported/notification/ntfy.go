@@ -12,6 +12,7 @@ package notification
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
+	core "github.com/nfrastack/db-backup/internal/notification"
 )
 
 type ntfyConfig struct {
@@ -28,6 +30,7 @@ type ntfyConfig struct {
 	Topic    string            `yaml:"topic"`
 	Token    string            `yaml:"token"`
 	Title    string            `yaml:"title"`
+	Format   string            `yaml:"format"`
 	Priority int               `yaml:"priority"`
 	Tags     []string          `yaml:"tags"`
 	Click    string            `yaml:"click"`
@@ -60,18 +63,30 @@ func (ntfyProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	if title == "" {
 		title = "db-backup: " + item.JobName + " " + item.Status
 	}
+	var titlePayload map[string]any
+	_ = json.Unmarshal([]byte(item.PayloadJSON), &titlePayload)
+	title = core.ExpandPlaceholders(title, "ntfy", core.PlaceholderDataFor(item, titlePayload))
 	client, err := newHTTPClient(&httpDestinationConfig{TLS: decoded.TLS, Timeout: decoded.Timeout})
 	if err != nil {
 		return err
+	}
+	format := strings.ToLower(strings.TrimSpace(decoded.Format))
+	if format == "" {
+		format = "markdown"
+	}
+	if format != "markdown" && format != "plain" {
+		return fmt.Errorf("ntfy format must be markdown or plain, got %q", decoded.Format)
 	}
 	text, err := destinationText(cfg, item)
 	if err != nil {
 		return err
 	}
-	if i := strings.Index(text, "\n"); i >= 0 {
-		text = "**" + text[:i] + "**" + text[i:]
-	} else {
-		text = "**" + text + "**"
+	if format == "markdown" {
+		if i := strings.Index(text, "\n"); i >= 0 {
+			text = "**" + text[:i] + "**" + text[i:]
+		} else {
+			text = "**" + text + "**"
+		}
 	}
 	endpoint := strings.TrimRight(parsed.String(), "/") + "/" + url.PathEscape(decoded.Topic)
 	body := []byte(text)
@@ -81,7 +96,9 @@ func (ntfyProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=UTF-8")
 	req.Header.Set("Title", title)
-	req.Header.Set("Markdown", "true")
+	if format == "markdown" {
+		req.Header.Set("Markdown", "true")
+	}
 	req.Header.Set("User-Agent", userAgent)
 	if decoded.Priority > 0 {
 		req.Header.Set("Priority", strconv.Itoa(decoded.Priority))
