@@ -802,7 +802,7 @@ func sendWebhookWithClient(ctx context.Context, cfg *config.WebhookConfig, item 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "db-backup-notification/1")
+	req.Header.Set("User-Agent", "nfrastack/db-backup/1")
 	req.Header.Set("X-DBB-Event-Id", item.EventKey)
 	req.Header.Set("X-DBB-Timestamp", timestamp)
 	req.Header.Set("X-DBB-Signature", signature)
