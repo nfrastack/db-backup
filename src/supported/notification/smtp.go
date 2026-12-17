@@ -35,6 +35,7 @@ type smtpDestinationConfig struct {
 	Format   string `yaml:"format,omitempty"`
 	Theme    string `yaml:"theme,omitempty"`
 	ThemeCSS string `yaml:"theme_css,omitempty"`
+	DeliveryHeaders bool `yaml:"delivery_headers,omitempty"`
 	HTML     bool   `yaml:"html,omitempty"`
 	Footer   string `yaml:"footer,omitempty"`
 }
@@ -57,6 +58,8 @@ func (smtpProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	smtpCfg := &config.SMTPConfig{
 		Host: decoded.Host, Port: decoded.Port, Username: decoded.Username,
 		Password: decoded.Password, From: decoded.From, To: to, BCC: bcc, TLS: decoded.TLS,
+		HTML: decoded.HTML, Format: decoded.Format, Theme: decoded.Theme,
+		ThemeCSS: decoded.ThemeCSS, Footer: decoded.Footer, DeliveryHeaders: decoded.DeliveryHeaders,
 	}
 	text, err := destinationText(cfg, item)
 	if err != nil {

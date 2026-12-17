@@ -104,14 +104,34 @@ func smtpIdentityHeaders(item journal.Notification, from string) (date, messageI
 	return date, fmt.Sprintf("<%s@%s>", hex.EncodeToString(random[:]), domain)
 }
 
+func smtpDeliveryHeaders(item journal.Notification, format, theme string) string {
+	headers := ""
+	if item.EventKey != "" {
+		headers += "X-DBB-Event-Id: " + cleanSMTPField(item.EventKey) + "\r\n"
+	}
+	if format != "" {
+		headers += "X-DBB-Format: " + cleanSMTPField(format) + "\r\n"
+	}
+	if format == "html" && strings.TrimSpace(theme) != "" {
+		headers += "X-DBB-Theme: " + cleanSMTPField(theme) + "\r\n"
+	}
+	return headers
+}
+
 func smtpCustomMessage(cfg *config.SMTPConfig, item journal.Notification, recipients []string, subject, body string) []byte {
 	from, _ := mail.ParseAddress(cfg.From)
 	date, messageID := smtpIdentityHeaders(item, cfg.From)
+	format, _ := smtpFormat(cfg)
+	headers := ""
+	if cfg.DeliveryHeaders {
+		headers = smtpDeliveryHeaders(item, format, cfg.Theme)
+	}
 	message := "From: " + from.Address + "\r\n" +
 		"To: " + strings.Join(recipients, ", ") + "\r\n" +
 		"Subject: " + cleanSMTPField(subject) + "\r\n" +
 		"Date: " + date + "\r\n" +
 		"Message-ID: " + messageID + "\r\n" +
+		headers +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
 		strings.ReplaceAll(body, "\r", "") + "\r\n"
@@ -340,11 +360,17 @@ func smtpMessage(cfg *config.SMTPConfig, item journal.Notification, recipients [
 	text := smtpTextBody(cfg, item, payload, status)
 	from, _ := mail.ParseAddress(cfg.From)
 	date, messageID := smtpIdentityHeaders(item, cfg.From)
+	format, _ := smtpFormat(cfg)
+	headers := ""
+	if cfg.DeliveryHeaders {
+		headers = smtpDeliveryHeaders(item, format, "")
+	}
 	message := "From: " + from.Address + "\r\n" +
 		"To: " + strings.Join(recipients, ", ") + "\r\n" +
 		"Subject: " + subject + "\r\n" +
 		"Date: " + date + "\r\n" +
 		"Message-ID: " + messageID + "\r\n" +
+		headers +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
 		text + "\r\n"
@@ -491,10 +517,6 @@ func smtpTextBody(cfg *config.SMTPConfig, item journal.Notification, payload smt
 		_ = json.Unmarshal([]byte(item.PayloadJSON), &raw)
 		custom := ExpandPlaceholders(cfg.Footer, "smtp", PlaceholderDataFor(item, raw))
 		fmt.Fprintf(&body, "\n%s\n", strings.TrimSpace(custom))
-	}
-	if cfg != nil {
-		format, _ := smtpFormat(cfg)
-		fmt.Fprintf(&body, "\n%s\n", DeliveryTag(item, format, cfg.Theme))
 	}
 	return body.String()
 }

@@ -359,12 +359,9 @@ func notificationTemplateData(cfg map[string]any, item journal.Notification) map
 		text += "\n\n" + custom
 	}
 	provider, _ := cfg["type"].(string)
-	format := core.EffectiveFormat(provider, cfg)
-	theme, _ := cfg["theme"].(string)
-	if strings.ToLower(strings.TrimSpace(provider)) != "smtp" {
-		theme = ""
+	if !strings.EqualFold(strings.TrimSpace(provider), "smtp") {
+		text += "\n\n" + core.DeliveryTag(item, core.EffectiveFormat(provider, cfg), "")
 	}
-	text += "\n\n" + core.DeliveryTag(item, format, theme)
 	return map[string]any{
 		"EventID": item.EventKey, "Type": item.Type, "OccurredAt": item.OccurredAt,
 		"Severity": item.Severity, "RunID": item.RunID, "JobName": item.JobName,

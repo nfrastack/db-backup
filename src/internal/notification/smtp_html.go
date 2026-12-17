@@ -327,7 +327,7 @@ func RenderSMTPHTML(fields map[string]bool, footer string, item journal.Notifica
 		custom := ExpandPlaceholders(strings.TrimSpace(footer), "html", PlaceholderDataFor(item, raw))
 		body.WriteString(`<div class="footer">` + html.EscapeString(custom) + `</div>`)
 	}
-	body.WriteString(`<div class="footer">` + html.EscapeString(DeliveryTag(item, "html", theme.Name)) + `</div>`)
+
 	body.WriteString(`</div>`)
 	document = htmlDocument(title, body.String(), theme)
 	return subject, document
@@ -464,11 +464,21 @@ func smtpMultipartMessage(cfg *config.SMTPConfig, item journal.Notification, rec
 	from, _ := mail.ParseAddress(cfg.From)
 	date, messageID := smtpIdentityHeaders(item, cfg.From)
 	boundary := fmt.Sprintf("dbbackup-%d", time.Now().UnixNano())
+	format, _ := smtpFormat(cfg)
+	headers := ""
+	if cfg.DeliveryHeaders {
+		themeName := ""
+		if t, err := ParseSMTPTheme(cfg.Theme, ""); err == nil {
+			themeName = t.Name
+		}
+		headers = smtpDeliveryHeaders(item, format, themeName)
+	}
 	message := "From: " + from.Address + "\r\n" +
 		"To: " + strings.Join(recipients, ", ") + "\r\n" +
 		"Subject: " + cleanSMTPField(subject) + "\r\n" +
 		"Date: " + date + "\r\n" +
 		"Message-ID: " + messageID + "\r\n" +
+		headers +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n" +
 		"--" + boundary + "\r\n" +

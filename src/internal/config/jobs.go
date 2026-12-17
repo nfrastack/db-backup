@@ -169,6 +169,7 @@ type SMTPConfig struct {
 	Format    string          `yaml:"format,omitempty"`
 	Theme     string          `yaml:"theme,omitempty"`
 	ThemeCSS  string          `yaml:"theme_css,omitempty"`
+	DeliveryHeaders bool     `yaml:"delivery_headers,omitempty"`
 	Footer    string          `yaml:"footer,omitempty"`
 	Fields    map[string]bool `yaml:"fields,omitempty"`
 }
