@@ -14,33 +14,38 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"text/template"
 
 	"github.com/nfrastack/db-backup/internal/config"
 	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
+	"github.com/nfrastack/db-backup/internal/log"
 	core "github.com/nfrastack/db-backup/internal/notification"
 )
 
 type smtpDestinationConfig struct {
-	Host     string `yaml:"host"`
-	Port     int    `yaml:"port"`
-	Username string `yaml:"username,omitempty"`
-	Password string `yaml:"password,omitempty"`
-	From     string `yaml:"from"`
-	To       any    `yaml:"to"`
-	BCC      any    `yaml:"bcc,omitempty"`
-	TLS      string `yaml:"tls,omitempty"`
-	Subject  string `yaml:"subject,omitempty"`
-	Template string `yaml:"template,omitempty"`
-	Format   string `yaml:"format,omitempty"`
-	Theme    string `yaml:"theme,omitempty"`
-	ThemeCSS string `yaml:"theme_css,omitempty"`
-	DeliveryHeaders bool `yaml:"delivery_headers,omitempty"`
-	HTML     bool   `yaml:"html,omitempty"`
-	Footer   string `yaml:"footer,omitempty"`
+	Host            string `yaml:"host"`
+	Port            int    `yaml:"port"`
+	Username        string `yaml:"username,omitempty"`
+	Password        string `yaml:"password,omitempty"`
+	From            string `yaml:"from"`
+	To              any    `yaml:"to"`
+	BCC             any    `yaml:"bcc,omitempty"`
+	TLS             string `yaml:"tls,omitempty"`
+	Subject         string `yaml:"subject,omitempty"`
+	Template        string `yaml:"template,omitempty"`
+	Format          string `yaml:"format,omitempty"`
+	Theme           string `yaml:"theme,omitempty"`
+	ThemeCSS        string `yaml:"theme_css,omitempty"`
+	DeliveryHeaders bool   `yaml:"delivery_headers,omitempty"`
+	HTML            bool   `yaml:"html,omitempty"`
+	Footer          string `yaml:"footer,omitempty"`
 }
 
 type smtpProvider struct{}
+
+var communitySMTPPresentationWarned sync.Once
 
 func (smtpProvider) Send(ctx context.Context, cfg map[string]any, item journal.Notification) error {
 	var decoded smtpDestinationConfig
@@ -61,6 +66,19 @@ func (smtpProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 		HTML: decoded.HTML, Format: decoded.Format, Theme: decoded.Theme,
 		ThemeCSS: decoded.ThemeCSS, Footer: decoded.Footer, DeliveryHeaders: decoded.DeliveryHeaders,
 	}
+	if license.Edition() == "community" {
+		_, custom := cfg["template"]
+		if custom || strings.TrimSpace(decoded.Subject) != "" {
+			communitySMTPPresentationWarned.Do(func() {
+				log.Warn("notifications", "community ignores custom smtp subject and template: they require a Supporter license")
+			})
+		}
+		return core.SendSMTP(ctx, smtpCfg, item)
+	}
+	return sendRichSMTP(ctx, smtpCfg, cfg, decoded, item)
+}
+
+func sendRichSMTP(ctx context.Context, smtpCfg *config.SMTPConfig, cfg map[string]any, decoded smtpDestinationConfig, item journal.Notification) error {
 	text, err := destinationText(cfg, item)
 	if err != nil {
 		return err

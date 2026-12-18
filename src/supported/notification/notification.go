@@ -184,17 +184,46 @@ func warnCommunityLicenseOnce(profile *config.NotificationConfig) {
 		return
 	}
 	communityLicenseWarned.seen[name] = true
-	log.Warn("notifications", "skipping supporter-only destinations: named destinations, routing, and digests require a Supporter license", "profile", name)
+	log.Warn("notifications", "skipping supporter-only providers: only smtp and webhook are available without a Supporter license", "profile", name)
+}
+
+var supporterOnlyDestinationOptions = []string{
+	"events", "fields", "subject", "template", "digest",
+	"quiet_hours", "dedupe", "cooldown", "rate_limit",
+}
+
+var communityOptionsWarned = struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}{seen: map[string]bool{}}
+
+func warnCommunityOptionsOnce(profile *config.NotificationConfig, ignored map[string]bool) {
+	if len(ignored) == 0 {
+		return
+	}
+	name := "(unnamed)"
+	if profile != nil && profile.ProfileName != "" {
+		name = profile.ProfileName
+	}
+	options := make([]string, 0, len(ignored))
+	for option := range ignored {
+		options = append(options, option)
+	}
+	sort.Strings(options)
+	communityOptionsWarned.mu.Lock()
+	defer communityOptionsWarned.mu.Unlock()
+	if communityOptionsWarned.seen[name] {
+		return
+	}
+	communityOptionsWarned.seen[name] = true
+	log.Warn("notifications", "community ignores supporter-only destination options and delivers standard messages immediately", "profile", name, "options", strings.Join(options, ", "))
 }
 
 func supporterDestinations(ctx context.Context, profile *config.NotificationConfig, event journal.NotificationEvent, store core.DecisionStore) ([]journal.NotificationDestination, error) {
 	if profile == nil || len(profile.Destinations) == 0 {
 		return nil, nil
 	}
-	if err := license.AllowNotifications(); err != nil {
-		warnCommunityLicenseOnce(profile)
-		return nil, nil
-	}
+	licenseErr := license.AllowNotifications()
 	routing, err := routingForProfile(profile)
 	if err != nil {
 		return nil, err
@@ -206,7 +235,42 @@ func supporterDestinations(ctx context.Context, profile *config.NotificationConf
 	}
 	sort.Strings(names)
 	destinations := make([]journal.NotificationDestination, 0, len(names))
+	ignoredOptions := map[string]bool{}
+	if licenseErr != nil && len(profile.Routing) > 0 {
+		ignoredOptions["routing"] = true
+	}
 	for _, name := range names {
+		if licenseErr != nil {
+			providerType, _ := profile.Destinations[name]["type"].(string)
+			if !core.IsBuiltinProvider(providerType) {
+				warnCommunityLicenseOnce(profile)
+				destinations = append(destinations, journal.NotificationDestination{
+					Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+					Suppressed: true, Reason: "license",
+				})
+				continue
+			}
+			enabled, err := destinationEnabled(profile.Destinations[name])
+			if err != nil {
+				return nil, fmt.Errorf("notification destination %q: %w", name, err)
+			}
+			if !enabled {
+				destinations = append(destinations, journal.NotificationDestination{
+					Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+					Suppressed: true, Reason: "disabled",
+				})
+				continue
+			}
+			for _, option := range supporterOnlyDestinationOptions {
+				if value, ok := profile.Destinations[name][option]; ok && value != nil {
+					ignoredOptions[option] = true
+				}
+			}
+			destinations = append(destinations, journal.NotificationDestination{
+				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+			})
+			continue
+		}
 		if !selected[name] {
 			providerType, _ := profile.Destinations[name]["type"].(string)
 			destinations = append(destinations, journal.NotificationDestination{
@@ -232,6 +296,14 @@ func supporterDestinations(ctx context.Context, profile *config.NotificationConf
 		}
 		if !core.ProviderExists(providerType) {
 			return nil, fmt.Errorf("notification destination %q: unknown provider %q", name, providerType)
+		}
+		if licenseErr != nil && !core.IsBuiltinProvider(providerType) {
+			warnCommunityLicenseOnce(profile)
+			destinations = append(destinations, journal.NotificationDestination{
+				Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
+				Suppressed: true, Reason: "license",
+			})
+			continue
 		}
 		filter, err := decodeDestinationFilter(profile.Destinations[name])
 		if err != nil {
@@ -305,6 +377,9 @@ func supporterDestinations(ctx context.Context, profile *config.NotificationConf
 		destinations = append(destinations, journal.NotificationDestination{
 			Channel: providerType, Key: name, DedupeKey: event.Key + ":" + name,
 		})
+	}
+	if licenseErr != nil {
+		warnCommunityOptionsOnce(profile, ignoredOptions)
 	}
 	return destinations, nil
 }

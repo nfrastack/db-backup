@@ -14,10 +14,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"text/template"
 
-	core "github.com/nfrastack/db-backup/internal/notification"
 	"github.com/nfrastack/db-backup/internal/journal"
+	"github.com/nfrastack/db-backup/internal/license"
+	"github.com/nfrastack/db-backup/internal/log"
+	core "github.com/nfrastack/db-backup/internal/notification"
 )
 
 func validateDestinationTemplate(cfg map[string]any) error {
@@ -38,10 +41,18 @@ func validateDestinationTemplate(cfg map[string]any) error {
 	return err
 }
 
+var communityTemplateWarned sync.Once
+
 func destinationText(cfg map[string]any, item journal.Notification) (string, error) {
 	data := notificationTemplateData(cfg, item)
 	value, exists := cfg["template"]
 	if !exists || value == nil {
+		return data["Text"].(string), nil
+	}
+	if license.Edition() == "community" {
+		communityTemplateWarned.Do(func() {
+			log.Warn("notifications", "community ignores custom destination templates: they require a Supporter license")
+		})
 		return data["Text"].(string), nil
 	}
 	raw, ok := value.(string)

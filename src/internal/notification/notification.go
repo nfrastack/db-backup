@@ -314,7 +314,8 @@ func TestDestination(ctx context.Context, journalCfg journal.Config, profile *co
 		if !exists {
 			return fmt.Errorf("notification destination %q is not configured", name)
 		}
-		if SupporterDestinations == nil {
+		providerType, _ := cfg["type"].(string)
+		if SupporterDestinations == nil && !IsBuiltinProvider(providerType) {
 			return fmt.Errorf("notification destination %q requires a Supporter license", name)
 		}
 		clean := make(map[string]any, len(cfg))
@@ -481,9 +482,7 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 		legacyConfigured = false
 	}
 	if len(profile.Destinations) > 0 {
-		if SupporterDestinations == nil {
-			warnSkippedDestinations(profile)
-		} else {
+		if SupporterDestinations != nil {
 			store, err = journal.OpenConfig(journalCfg)
 			if err != nil {
 				return err
@@ -494,6 +493,8 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 				return err
 			}
 			destinations = append(destinations, extra...)
+		} else {
+			destinations = append(destinations, builtinDestinations(profile, event)...)
 		}
 	}
 	if eventSuppressed {
@@ -574,7 +575,11 @@ func emit(ctx context.Context, journalCfg journal.Config, profile *config.Notifi
 			var deliveryErr error
 			switch item.Channel {
 			case "webhook":
-				deliveryErr = deliverWebhook(ctx, store, profile, item)
+				if _, ok := profile.Destinations[item.DestinationKey]; ok {
+					deliveryErr = deliverProvider(ctx, store, profile, item)
+				} else {
+					deliveryErr = deliverWebhook(ctx, store, profile, item)
+				}
 			case "smtp":
 				if _, ok := profile.Destinations[item.DestinationKey]; ok {
 					deliveryErr = deliverProvider(ctx, store, profile, item)

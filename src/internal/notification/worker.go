@@ -79,7 +79,9 @@ func Drain(ctx context.Context, journalCfg journal.Config, resolver ProfileResol
 		handled := true
 		switch item.Channel {
 		case "webhook":
-			if profile.Webhook != nil {
+			if _, ok := profile.Destinations[item.DestinationKey]; ok {
+				deliveryErr = deliverProvider(ctx, store, profile, item)
+			} else if profile.Webhook != nil {
 				deliveryErr = deliverWebhook(ctx, store, profile, item)
 			} else {
 				handled = false

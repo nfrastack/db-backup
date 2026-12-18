@@ -7,6 +7,7 @@ package notification
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,8 +56,11 @@ func SendProvider(ctx context.Context, name string, cfg map[string]any, item jou
 	providerMu.RLock()
 	provider, exists := providers[name]
 	providerMu.RUnlock()
-	if !exists {
-		return fmt.Errorf("notification provider %q is not registered", name)
+	if exists {
+		return provider.Send(ctx, cfg, item)
 	}
-	return provider.Send(ctx, cfg, item)
+	if strings.EqualFold(strings.TrimSpace(name), "smtp") {
+		return sendBuiltinSMTP(ctx, cfg, item)
+	}
+	return fmt.Errorf("notification provider %q is not registered", name)
 }
