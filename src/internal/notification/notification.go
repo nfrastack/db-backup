@@ -30,6 +30,20 @@ import (
 	"github.com/nfrastack/db-backup/internal/log"
 )
 
+var eventAliases = map[string][]string{
+	"pass":    {journal.EventRunSucceeded},
+	"fail":    {journal.EventRunFailed},
+	"started": {journal.EventRunStarted},
+}
+
+func expandEventName(name string) []string {
+	normalized := strings.ToLower(strings.TrimSpace(name))
+	if alias, ok := eventAliases[normalized]; ok {
+		return alias
+	}
+	return []string{normalized}
+}
+
 func Allows(profile *config.NotificationConfig, eventType string) bool {
 	if profile == nil {
 		return false
@@ -39,15 +53,17 @@ func Allows(profile *config.NotificationConfig, eventType string) bool {
 	}
 	if len(profile.Events) == 0 {
 		switch eventType {
-		case journal.EventRunStarted, journal.EventRunSucceeded, journal.EventRunFailed:
+		case journal.EventRunSucceeded, journal.EventRunFailed:
 			return true
 		default:
 			return false
 		}
 	}
 	for _, allowed := range profile.Events {
-		if allowed == eventType {
-			return true
+		for _, name := range expandEventName(allowed) {
+			if name == eventType {
+				return true
+			}
 		}
 	}
 	return false
