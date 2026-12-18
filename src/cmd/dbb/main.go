@@ -824,12 +824,13 @@ Commands:
 		}
 		code := c.run(filtered)
 		if isOp {
+			runID := recordManualRun(op, start, code)
 			status := "succeeded"
 			if code != 0 {
 				status = "failed"
 			}
 			emitOperation(opProfile, notification.OperationEvent{
-				Op: op, Status: status, Engine: manualOpDetail.engine,
+				Op: op, Status: status, RunID: runID, Engine: manualOpDetail.engine,
 				Duration: time.Since(start), Bytes: manualOpDetail.bytes,
 				Checksum: manualOpDetail.checksum,
 			})

@@ -76,6 +76,7 @@ func expandEventName(name string) []string {
 type OperationEvent struct {
 	Op       string
 	Status   string
+	RunID    string
 	JobName  string
 	Engine   string
 	Message  string
@@ -116,6 +117,7 @@ func EmitOperation(ctx context.Context, journalCfg journal.Config, profile *conf
 	}
 	event := journal.NotificationEvent{
 		Key:        "op:" + op.Op + ":" + status + ":" + strconv.FormatInt(time.Now().UnixNano(), 10),
+		RunID:      op.RunID,
 		Type:       OperationEventType(op.Op, status),
 		Severity:   severity,
 		JobName:    jobName,
