@@ -1,6 +1,7 @@
 ## 5.3.0dev
 
    ### Added
+     - add notiifcaiton events for dumpps, restores, maintenance, verify, prune, and archive operations
      - add notification registry providers and named destinations
        - apprise provider (supporter)
        - discord provider (supporter)

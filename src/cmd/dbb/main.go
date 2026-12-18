@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/nfrastack/db-backup/internal/journal"
 	"github.com/nfrastack/db-backup/internal/license"
 	"github.com/nfrastack/db-backup/internal/log"
+	"github.com/nfrastack/db-backup/internal/notification"
 	"github.com/nfrastack/db-backup/internal/scheduler/runner"
 	"github.com/nfrastack/db-backup/internal/storage"
 	"github.com/nfrastack/db-backup/internal/version"
@@ -394,6 +396,7 @@ Commands:
 	}
 
 	cp := flag.String("config", "", "Config file path")
+	notificationsProfile := flag.String("notifications", "", "Notification profile for manual operations")
 	flag.StringVar(cp, "c", "", "Config file path (shorthand)")
 	logLevel := flag.String("log-level", "info", "Log level (debug|info|warn|error|none)")
 	logFormat := flag.String("log-format", "text", "Log format (text|json)")
@@ -810,11 +813,26 @@ Commands:
 		log.SetCapture(recordJournalLog)
 		start := time.Now()
 		manualOpDetail = manualDetail{}
-		code := c.run(filtered)
-		if op, ok := map[string]string{
+		op, isOp := map[string]string{
 			"restore": "restore", "maintain": "maintenance",
 			"prune": "prune", "archive": "archive", "verify": "verify",
-		}[cmd]; ok {
+		}[cmd]
+		var opProfile *config.NotificationConfig
+		if isOp {
+			opProfile = operationNotificationProfile(*notificationsProfile)
+			emitOperation(opProfile, notification.OperationEvent{Op: op, Status: "started"})
+		}
+		code := c.run(filtered)
+		if isOp {
+			status := "succeeded"
+			if code != 0 {
+				status = "failed"
+			}
+			emitOperation(opProfile, notification.OperationEvent{
+				Op: op, Status: status, Engine: manualOpDetail.engine,
+				Duration: time.Since(start), Bytes: manualOpDetail.bytes,
+				Checksum: manualOpDetail.checksum,
+			})
 			stats.Record(stats.Outcome{
 				Op: op, Trigger: stats.TriggerManual,
 				Engine:   manualOpDetail.engine,
@@ -831,6 +849,40 @@ Commands:
 		flag.Usage()
 		os.Exit(1)
 	}
+}
+
+func emitOperation(profile *config.NotificationConfig, op notification.OperationEvent) {
+	if profile == nil {
+		return
+	}
+	if err := notification.EmitOperation(context.Background(), globalJournalConfig, profile, op); err != nil {
+		log.Warn("notifications", "operation notification failed", "operation", op.Op, "status", op.Status, "error", err.Error())
+	}
+}
+
+func operationNotificationProfile(override string) *config.NotificationConfig {
+	if len(globalConfigPaths) == 0 {
+		return nil
+	}
+	cfg, err := config.LoadConfig(globalConfigPaths...)
+	if err != nil {
+		log.Warn("notifications", "operation notifications skipped: config load failed", "error", err.Error())
+		return nil
+	}
+	name := strings.TrimSpace(override)
+	if name == "" && cfg.Defaults != nil {
+		name = strings.TrimSpace(cfg.Defaults.Notifications)
+	}
+	if name == "" {
+		return nil
+	}
+	profile, ok := cfg.NotificationProfiles[name]
+	if !ok {
+		log.Warn("notifications", "operation notifications skipped: profile not found", "profile", name)
+		return nil
+	}
+	profile.ProfileName = name
+	return &profile
 }
 
 func printBanner() {

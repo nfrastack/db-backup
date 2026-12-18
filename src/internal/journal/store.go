@@ -1819,9 +1819,48 @@ func digestSummary(items []digestItem) string {
 		first     time.Time
 		last      time.Time
 	}
+	type opStat struct {
+		op       string
+		job      string
+		ok, fail int
+		first    time.Time
+		last     time.Time
+		failMsg  string
+	}
 	jobs := map[string]*jobStat{}
 	var order []string
+	ops := map[string]*opStat{}
+	var opsOrder []string
 	for _, item := range items {
+		if op, status, isOp := digestOperation(item.eventType); isOp {
+			key := op + "\x00" + item.jobName
+			st := ops[key]
+			if st == nil {
+				st = &opStat{op: op, job: item.jobName}
+				ops[key] = st
+				opsOrder = append(opsOrder, key)
+			}
+			if st.first.IsZero() || item.occurredAt.Before(st.first) {
+				st.first = item.occurredAt
+			}
+			if item.occurredAt.After(st.last) {
+				st.last = item.occurredAt
+			}
+			switch status {
+			case StatusSucceeded:
+				st.ok++
+			case StatusFailed:
+				st.fail++
+				if st.failMsg == "" {
+					var opPayload struct {
+						Message string `json:"message"`
+					}
+					_ = json.Unmarshal([]byte(item.payloadJSON), &opPayload)
+					st.failMsg = opPayload.Message
+				}
+			}
+			continue
+		}
 		st := jobs[item.jobName]
 		if st == nil {
 			st = &jobStat{tasks: map[string]taskState{}}
@@ -1937,7 +1976,44 @@ func digestSummary(items []digestItem) string {
 			lines = append(lines, fmt.Sprintf("  ... and %d more failed tasks", failed-shown))
 		}
 	}
+	for _, key := range opsOrder {
+		st := ops[key]
+		var parts []string
+		if st.ok > 0 {
+			parts = append(parts, fmt.Sprintf("%d succeeded", st.ok))
+		}
+		if st.fail > 0 {
+			parts = append(parts, fmt.Sprintf("%d failed", st.fail))
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		jobName := st.job
+		if jobName == "" {
+			jobName = "(manual)"
+		}
+		line := st.op + " " + jobName + ": " + strings.Join(parts, ", ")
+		if r := formatRange(st.first, st.last); r != "" {
+			line += " (" + r + ")"
+		}
+		lines = append(lines, line)
+		if st.failMsg != "" {
+			lines = append(lines, "  failed: "+oneLine(st.failMsg))
+		}
+	}
 	return strings.Join(lines, "\n")
+}
+
+func digestOperation(eventType string) (string, string, bool) {
+	op, status, ok := strings.Cut(eventType, ".")
+	if !ok || op == "" || status == "" {
+		return "", "", false
+	}
+	switch op {
+	case "run", "task", "artifact", "notification":
+		return "", "", false
+	}
+	return op, status, true
 }
 
 func pluralS(n int) string {

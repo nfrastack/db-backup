@@ -209,6 +209,7 @@ profiles:
   notifications:
     ops-smtp:
       # events: [pass, fail]    # default is pass and fail, add started to include run start
+      # events: [pass, fail, maintenance, restore-fail]   # operation events too
       smtp:                     # provider available on community
         host: smtp.example.com
         port: 587

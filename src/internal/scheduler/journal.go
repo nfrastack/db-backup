@@ -63,7 +63,8 @@ func (s *Scheduler) markJournalRunning(ctx context.Context, store *journal.Store
 	} else {
 		log.Debug("scheduler", "journal run started", "job", job.Name, "run_id", runID)
 	}
-	if err := notification.EmitRun(ctx, s.journalCfg, job, runID, journal.EventRunStarted, journal.StatusRunning, "", ""); err != nil {
+	startType := notification.OperationEventType(jobNotificationOp(job), "started")
+	if err := notification.EmitRun(ctx, s.journalCfg, job, runID, startType, journal.StatusRunning, "", ""); err != nil {
 		log.Warn("notifications", "run started event failed", "run_id", runID, "error", err.Error())
 	}
 }
@@ -78,11 +79,12 @@ func (s *Scheduler) finishJournalRun(store *journal.Store, job config.JobConfig,
 		log.Debug("scheduler", "journal run finished", "job", job.Name, "run_id", runID, "status", status)
 	}
 	eventType := ""
+	op := jobNotificationOp(job)
 	switch status {
 	case journal.StatusSucceeded:
-		eventType = journal.EventRunSucceeded
+		eventType = notification.OperationEventType(op, "succeeded")
 	case journal.StatusFailed:
-		eventType = journal.EventRunFailed
+		eventType = notification.OperationEventType(op, "failed")
 	}
 	if eventType != "" {
 		stats := notification.RunStats{NextRun: nextRun}

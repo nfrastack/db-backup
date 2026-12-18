@@ -59,6 +59,13 @@ func jobOperation(job config.JobConfig) string {
 	return "backup"
 }
 
+func jobNotificationOp(job config.JobConfig) string {
+	if jobOperation(job) == "maintain" {
+		return "maintenance"
+	}
+	return "backup"
+}
+
 func timingField(pairs ...any) string {
 	var parts []string
 	for i := 0; i+1 < len(pairs); i += 2 {
