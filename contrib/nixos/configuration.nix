@@ -96,6 +96,37 @@
       };
     };
 
+    # Notification profiles
+    # profiles.notifications = {
+    #   ops-smtp = {
+    #     smtp = {
+    #       host = "smtp.example.net";
+    #       port = 587;
+    #       tls = "starttls";
+    #       username = "backups@example.net";
+    #       password = "env://SMTP_PASSWORD";
+    #       from = "backups@example.net";
+    #       to = [ "ops@example.net" ];
+    #       html = true;              # multipart HTML mail
+    #       theme = "retro";          # retro | clean | modern | custom
+    #       delivery_headers = true;  # X-DBB-Event-Id, X-DBB-Format, X-DBB-Theme
+    #     };
+    #     digest = {                  # (supporter)
+    #       interval = "24h";
+    #       send_when = "problems";
+    #     };
+    #   };
+    #   ops-matrix = {              # matrix is a supporter provider
+    #     destinations.matrix-ops = {
+    #       type = "matrix";
+    #       url = "https://matrix.example.net";
+    #       room = "!abcdef:example.net";
+    #       token = "env://MATRIX_TOKEN";
+    #       format = "html";         # html (default) | plain
+    #     };
+    #   };
+    # };
+
     jobs = [
       {
         name = "daily-mysql";

@@ -24,8 +24,8 @@ log:
 # journal:
 #   enabled: true           # set false to disable run history and log capture
 #   capture: warn           # persist log records at this level and up: trace|debug|info|warn|error|none
-#   retention: 72h          # keep sub-floor trace detail; defaults to longest job retention.within
-#   history_retention:      # age out whole runs after this long (e.g. 8760h); unset keeps everything
+#   retention: 72h          # keep sub-floor trace detail - defaults to longest job retention.within
+#   history_retention:      # age out whole runs after this period (eg 8760h) - unset keeps everything
 
 # License (optional to activate supported feature set - omit for the Community edition)
 # license:
@@ -112,7 +112,7 @@ profiles:
         events: false
       options:
         blob_format: raw
-        # single_transaction: false  # default true: consistent snapshot; set false to skip the wrapping transaction
+        # single_transaction: false  # default true: consistent snapshot - set false to skip the wrapping transaction
     lean-postgres:
       connection: analytics-postgres
       include:
@@ -120,8 +120,6 @@ profiles:
       objects:
         owner: false
         acl: false
-      options:
-        # single_transaction: false  # default true (REPEATABLE READ, READ ONLY); set false to dump without a snapshot transaction
     analytics-all:
       connection: analytics-postgres
       include:
@@ -143,8 +141,6 @@ profiles:
       connection: local-sqlite
       include:
         - main
-      options:
-        # single_transaction: false  # default true: consistent snapshot; set false to dump without a wrapping transaction
     metrics-all:
       connection: metrics-influx
       include:
@@ -179,7 +175,7 @@ profiles:
       passphrase: "file:///run/secrets/backup_psk"
 
   ## Maintenance profiles - referenced via maintenance: <name>
-  ## Gotcha: A `schedule` on the profile gates CHAINED maintenance: it runs after a successful backup only when the run's date matches the cron's day-of-week / day-of-month. Leave empty to run after every backup.
+  ## Note: A `schedule` on the profile gates CHAINED maintenance: it runs after a successful backup only when the run's date matches the cron's day-of-week / day-of-month. Leave empty to run after every backup.
   maintenance:
     weekly:
       schedule: "0 4 * * 6"     # only Saturday backups trigger maintenance
@@ -206,6 +202,64 @@ profiles:
       connection: production-mysql
       storage: fs-analytics
       verify: true
+
+  ## Notification profiles
+  ## Community supports the smtp and webhook providers. Options marked
+  ## (supporter) need a Supporter license and degrade with a warning.
+  notifications:
+    ops-smtp:
+      # events: [pass, fail]    # default is pass and fail, add started to include run start
+      smtp:                     # provider available on community
+        host: smtp.example.com
+        port: 587
+        tls: starttls
+        username: backups@example.com
+        password: env://SMTP_PASSWORD
+        from: backups@example.com
+        to:
+          - ops@example.com
+        # html: true             # multipart mail with a generated HTML body
+        # format: html           # html | plain
+        # theme: retro           # retro | clean | modern (HTML only)
+        # theme_css: h1 { }      # extra CSS (supporter), file:// and env:// work
+        # delivery_headers: true # add X-DBB-Event-Id, X-DBB-Format, X-DBB-Theme
+        # footer: managed by %hostname%   # appended to end of message
+        # fields:                # (supporter) show or hide body fields
+        #   duration: false
+      # Profile-level digest (supporter): community delivers immediately
+      # digest:
+      #   interval: 24h                       # (supporter)
+      #   since: last_digest                  # (supporter) last_digest | last_sent | 12h
+      #   send_when: activity                 # (supporter) activity | problems | always
+      #   tasks: false                        # (supporter) runs only, drop task steps
+      #   template: "Digest: {{ .Count }} events, {{ .Problems }} problems\n{{ .Text }}"   # (supporter)
+      # Other (supporter) destination options: events, quiet_hours, dedupe,
+      # cooldown, rate_limit, subject, routing.
+
+    ops-matrix:                 # matrix provider (supporter)
+      destinations:
+        matrix-ops:
+          type: matrix          # (supporter)
+          url: https://matrix.example.com
+          room: "!abcdef:example.com"
+          token: env://MATRIX_TOKEN
+          # format: html         # html (default) | plain
+          template: |           # (supporter)
+            **{{ .JobName }}: {{ .Status }}**
+            {{ .Text }}
+          digest:               # (supporter)
+            interval: 1h        # (supporter)
+            send_when: problems # (supporter)
+
+    ops-ntfy:                   # ntfy provider (supporter)
+      destinations:
+        ntfy-ops:
+          type: ntfy            # (supporter)
+          url: https://ntfy.example.com
+          topic: dbb
+          token: env://NTFY_TOKEN
+          # format: markdown     # markdown (default) | plain
+          title: "[dbb] %jobname%: %status%"
 
 # Jobs
 jobs:
