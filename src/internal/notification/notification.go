@@ -445,6 +445,9 @@ func warnSkippedDestinations(profile *config.NotificationConfig) {
 }
 
 func emit(ctx context.Context, journalCfg journal.Config, profile *config.NotificationConfig, event journal.NotificationEvent, force bool) error {
+	if profile == nil {
+		return nil
+	}
 	if event.Payload == nil {
 		event.Payload = map[string]any{}
 	}
