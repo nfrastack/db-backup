@@ -40,6 +40,11 @@
      - bump sv schema to 6
      - auto license upgrade to support zero downtime license upgrades (supporter)
 
+   ### Changed
+     - dump modifications
+       - (postgres) continued work at failing as opposed to omitting data
+     - update migration for journal to 2
+
 ## 5.2.0 2026-12-13 <code at nfrastack dot com>
 
 This minor release brings post quantum encryption support, a few bugfixes relating to working with AWS roles when using the s3 output backend, but the majority of the effort revolves around the new execution journal, a locally stored database that records every backup job run (scheduled, run-once, and manual) along with events and artifact metadata for operational visibility and historical reporting.  Each run now records its status, per phase tasks with structured error details, and checksummed artifact metadata, giving you the capability of seeing what ran, what failed, and what was produced without digging through log files. If you are only logging minimally to your console and file logs, and an error occurs, the detailed trace is tracked in the event of an error making troubleshooting and the support process smoother.
