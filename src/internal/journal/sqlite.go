@@ -54,6 +54,21 @@ func (sqliteDialect) Initialize(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+func ensureRunTaskColumns(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `ALTER TABLE run_tasks ADD COLUMN phase TEXT NOT NULL DEFAULT 'phase'`); err != nil {
+		if !strings.Contains(err.Error(), "duplicate column name") {
+			return fmt.Errorf("add run_tasks phase column: %w", err)
+		}
+	}
+	var stale int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('run_tasks') WHERE name = 'kind'`).Scan(&stale); err == nil && stale > 0 {
+		if _, err := db.ExecContext(ctx, `UPDATE run_tasks SET phase = kind WHERE phase = 'phase' AND kind IS NOT NULL AND kind != 'phase'`); err != nil {
+			log.Warn("journal", "run_tasks phase backfill failed", "error", err.Error())
+		}
+	}
+	return nil
+}
+
 func ensureInstanceColumns(ctx context.Context, db *sql.DB) error {
 	added := 0
 	for _, statement := range []string{

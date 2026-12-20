@@ -52,6 +52,10 @@ func OpenConfig(cfg Config) (*Store, error) {
 	}
 	store := &Store{db: db, dialect: dialect, instanceID: resolveInstanceID(cfg)}
 	if !cfg.ReadOnly {
+		if err := ensureRunTaskColumns(context.Background(), store.db); err != nil {
+			store.Close()
+			return nil, err
+		}
 		if err := ensureInstanceColumns(context.Background(), store.db); err != nil {
 			db.Close()
 			return nil, err
