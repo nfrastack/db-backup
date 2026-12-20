@@ -137,7 +137,7 @@ type NotificationConfig struct {
 	Destinations map[string]map[string]any   `yaml:"destinations,omitempty"`
 	Routing      map[string]any              `yaml:"routing,omitempty"`
 	Delivery     *NotificationDeliveryConfig `yaml:"delivery,omitempty"`
-	Digest map[string]any `yaml:"digest,omitempty"`
+	Digest       map[string]any              `yaml:"digest,omitempty"`
 }
 
 func (c *NotificationConfig) Validate() error {
@@ -156,22 +156,22 @@ type WebhookConfig struct {
 }
 
 type SMTPConfig struct {
-	Host      string          `yaml:"host"`
-	Port      int             `yaml:"port"`
-	TLS       string          `yaml:"tls,omitempty"`
-	TLSConfig *TLSConfig      `yaml:"tls_config,omitempty"`
-	Username  string          `yaml:"username,omitempty"`
-	Password  string          `yaml:"password,omitempty"`
-	From      string          `yaml:"from"`
-	To        []string        `yaml:"to"`
-	BCC       []string        `yaml:"bcc,omitempty"`
-	HTML      bool            `yaml:"html,omitempty"`
-	Format    string          `yaml:"format,omitempty"`
-	Theme     string          `yaml:"theme,omitempty"`
-	ThemeCSS  string          `yaml:"theme_css,omitempty"`
-	DeliveryHeaders bool     `yaml:"delivery_headers,omitempty"`
-	Footer    string          `yaml:"footer,omitempty"`
-	Fields    map[string]bool `yaml:"fields,omitempty"`
+	Host            string          `yaml:"host"`
+	Port            int             `yaml:"port"`
+	TLS             string          `yaml:"tls,omitempty"`
+	TLSConfig       *TLSConfig      `yaml:"tls_config,omitempty"`
+	Username        string          `yaml:"username,omitempty"`
+	Password        string          `yaml:"password,omitempty"`
+	From            string          `yaml:"from"`
+	To              []string        `yaml:"to"`
+	BCC             []string        `yaml:"bcc,omitempty"`
+	HTML            bool            `yaml:"html,omitempty"`
+	Format          string          `yaml:"format,omitempty"`
+	Theme           string          `yaml:"theme,omitempty"`
+	ThemeCSS        string          `yaml:"theme_css,omitempty"`
+	DeliveryHeaders bool            `yaml:"delivery_headers,omitempty"`
+	Footer          string          `yaml:"footer,omitempty"`
+	Fields          map[string]bool `yaml:"fields,omitempty"`
 }
 
 type MaintenanceConfig struct {
@@ -276,6 +276,35 @@ type TableFilter struct {
 	Include    []string   `yaml:"include"`
 	Exclude    []string   `yaml:"exclude"`
 	SchemaOnly SchemaOnly `yaml:"schema_only"`
+}
+
+func (f *TableFilter) ApplyNames(names ...string) (included, schemaOnly bool) {
+	if f == nil {
+		return true, false
+	}
+	for _, name := range names {
+		if globMatchAny(f.Exclude, name) {
+			return false, false
+		}
+	}
+	if len(f.Include) > 0 {
+		matched := false
+		for _, name := range names {
+			if globMatchAny(f.Include, name) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false, false
+		}
+	}
+	for _, name := range names {
+		if f.SchemaOnly.Matches(name) {
+			return true, true
+		}
+	}
+	return true, false
 }
 
 func (f *TableFilter) Apply(table string) (included, schemaOnly bool) {
