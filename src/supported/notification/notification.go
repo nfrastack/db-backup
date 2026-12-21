@@ -39,7 +39,6 @@ func init() {
 	core.RegisterProvider("rocketchat", rocketChatProvider{})
 	core.RegisterProvider("slack", slackProvider{})
 	core.RegisterProvider("zulip", zulipProvider{})
-	core.RegisterProvider("uptimekuma", uptimeKumaProvider{})
 	core.RegisterProvider("apprise", appriseProvider{})
 }
 

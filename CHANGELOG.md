@@ -16,7 +16,6 @@
          - theme support - retro, modern, plain, +custom css (supporter)
        - teams provider (supporter)
        - telegram provider (supporter)
-       - uptime kuma monitor provider (supporter)
        - webhook provider
        - zulip provider (supporter)
      - notification features
