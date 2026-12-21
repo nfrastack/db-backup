@@ -224,6 +224,7 @@ profiles:
         # theme: retro           # retro | clean | modern (HTML only)
         # theme_css: h1 { }      # extra CSS (supporter), file:// and env:// work
         # delivery_headers: true # add X-DBB-Event-Id, X-DBB-Format, X-DBB-Theme
+        # delivery_tag: true     # append the dbb delivery diagnostic tag to messages
         # footer: managed by %hostname%   # appended to end of message
         # fields:                # (supporter) show or hide body fields
         #   duration: false
