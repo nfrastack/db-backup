@@ -45,7 +45,7 @@
        - (postgres) continued work at failing as opposed to omitting data
        - (postgres) order views by dependency
        - (postgres) keep policies when row security is disabled
-     - update migration for journal to 2
+     - update journal schema to 2
 
 ## 5.2.1 2026-12-21 <code at nfrastack dot com>
 
