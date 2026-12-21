@@ -2808,6 +2808,85 @@ func (d *Dumper) dumpRowSecurity(w io.Writer, dbName string, tables []string) er
 	return nil
 }
 
+type viewRef struct {
+	oid                uint32
+	schema, name, def string
+}
+
+func (d *Dumper) orderViewsByDependency(dbName string, views []viewRef) []viewRef {
+	depRows, err := d.conn.Query(d.ctxOrBg(),
+		"SELECT DISTINCT rw.ev_class::bigint, d.refobjid::bigint "+
+			"FROM pg_catalog.pg_rewrite rw "+
+			"JOIN pg_catalog.pg_depend d ON d.objid = rw.oid "+
+			"AND d.classid = 'pg_catalog.pg_rewrite'::regclass "+
+			"AND d.refclassid = 'pg_catalog.pg_class'::regclass "+
+			"JOIN pg_catalog.pg_class dep ON dep.oid = d.refobjid "+
+			"WHERE dep.relkind = 'v' AND rw.ev_class <> d.refobjid")
+	if err != nil {
+		log.Warn("postgres", "view dependencies unavailable", "database", dbName, "error", err.Error())
+		return views
+	}
+	defer depRows.Close()
+	known := map[uint32]bool{}
+	for _, v := range views {
+		known[v.oid] = true
+	}
+	dependents := map[uint32][]uint32{}
+	indegree := map[uint32]int{}
+	for depRows.Next() {
+		var view, needs int64
+		if err := depRows.Scan(&view, &needs); err != nil {
+			log.Warn("postgres", "view dependency scan failed", "database", dbName, "error", err.Error())
+			return views
+		}
+		v, n := uint32(view), uint32(needs)
+		if !known[v] || !known[n] {
+			continue
+		}
+		dependents[n] = append(dependents[n], v)
+		indegree[v]++
+	}
+	if err := depRows.Err(); err != nil {
+		log.Warn("postgres", "view dependencies unreadable", "database", dbName, "error", err.Error())
+		return views
+	}
+	byOID := map[uint32]viewRef{}
+	for _, v := range views {
+		byOID[v.oid] = v
+	}
+	var ready []uint32
+	for _, v := range views {
+		if indegree[v.oid] == 0 {
+			ready = append(ready, v.oid)
+		}
+	}
+	ordered := make([]viewRef, 0, len(views))
+	for len(ready) > 0 {
+		sort.Slice(ready, func(i, j int) bool { return ready[i] < ready[j] })
+		next := ready[0]
+		ready = ready[1:]
+		ordered = append(ordered, byOID[next])
+		for _, dependent := range dependents[next] {
+			indegree[dependent]--
+			if indegree[dependent] == 0 {
+				ready = append(ready, dependent)
+			}
+		}
+	}
+	if len(ordered) < len(views) {
+		included := map[uint32]bool{}
+		for _, v := range ordered {
+			included[v.oid] = true
+		}
+		for _, v := range views {
+			if !included[v.oid] {
+				ordered = append(ordered, v)
+			}
+		}
+	}
+	return ordered
+}
+
 func (d *Dumper) dumpRules(w io.Writer, dbName string, tables []string) error {
 	if !d.Rules {
 		return nil
@@ -3154,27 +3233,29 @@ func (d *Dumper) dumpViews(w io.Writer, dbName string) error {
 		return nil
 	}
 	rows, err := d.conn.Query(d.ctxOrBg(),
-		"SELECT n.nspname, c.relname, COALESCE(pg_catalog.pg_get_viewdef(c.oid, true), '') "+
+		"SELECT c.oid::bigint, n.nspname, c.relname, COALESCE(pg_catalog.pg_get_viewdef(c.oid, true), '') "+
 			"FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "+
 			"WHERE c.relkind = 'v' AND n.nspname NOT IN ('pg_catalog', 'information_schema') "+
 			"ORDER BY c.oid")
 	if err != nil {
 		return fmt.Errorf("query views: %w", err)
 	}
-	type viewRef struct{ schema, name, def string }
 	var views []viewRef
 	for rows.Next() {
 		var v viewRef
-		if err := rows.Scan(&v.schema, &v.name, &v.def); err != nil {
+		var oid int64
+		if err := rows.Scan(&oid, &v.schema, &v.name, &v.def); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan view row: %w", err)
 		}
+		v.oid = uint32(oid)
 		views = append(views, v)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read views: %w", err)
 	}
+	views = d.orderViewsByDependency(dbName, views)
 
 	extMembers, extErr := d.extensionMembers()
 	if extErr != nil {
