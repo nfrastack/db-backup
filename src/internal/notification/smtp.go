@@ -338,6 +338,7 @@ type smtpPayload struct {
 	SizeBytes   int64  `json:"size_bytes"`
 	Jobs        int    `json:"jobs"`
 	Runs        int    `json:"runs"`
+	Hosts       string `json:"hosts"`
 	FailedTask  string `json:"failed_task"`
 	FailedTasks int    `json:"failed_tasks"`
 	Since       string `json:"since"`
@@ -356,7 +357,7 @@ func smtpMessage(cfg *config.SMTPConfig, item journal.Notification, recipients [
 		status = item.Type
 	}
 	payload := parseSMTPPayload(item)
-	subject := smtpSubject(item, payload.Host, status, item.Type == journal.EventDigestReady)
+	subject := smtpSubject(item, digestHostLabel(payload), status, item.Type == journal.EventDigestReady)
 	text := smtpTextBody(cfg, item, payload, status)
 	from, _ := mail.ParseAddress(cfg.From)
 	date, messageID := smtpIdentityHeaders(item, cfg.From)
@@ -407,7 +408,7 @@ func smtpTextBody(cfg *config.SMTPConfig, item journal.Notification, payload smt
 				fmt.Fprintf(&body, "Digest: %d events, all succeeded\n", digestCount)
 			}
 			if digestCount > 0 && (payload.Jobs > 0 || payload.Runs > 0) {
-				fmt.Fprintf(&body, "Collected from %d jobs in %d runs\n", payload.Jobs, payload.Runs)
+				fmt.Fprintf(&body, "Collected from %d %s in %d %s\n", payload.Jobs, pluralNoun(payload.Jobs, "job"), payload.Runs, pluralNoun(payload.Runs, "run"))
 			}
 			if window := FormatWindow(payload.Since, payload.Until); window != "" && show("window") {
 				fmt.Fprintf(&body, "Window: %s\n", cleanSMTPField(window))
@@ -426,7 +427,7 @@ func smtpTextBody(cfg *config.SMTPConfig, item journal.Notification, payload smt
 			fmt.Fprintf(&body, "Host: %s\n", cleanSMTPField(payload.Host))
 		}
 	} else if isDigest {
-		smtpDigestBody(&body, item, payload.Message, digestCount, digestProblems, window, bodyFields, payload.Jobs, payload.Runs)
+		smtpDigestBody(&body, item, payload.Message, digestCount, digestProblems, window, bodyFields, payload.Jobs, payload.Runs, payload.Hosts)
 	} else if payload.Test {
 		fmt.Fprintf(&body, "Notification test %s: %s via smtp\n", cleanSMTPField(status), cleanSMTPField(item.JobName))
 		if payload.Profile != "" && show("profile") {
@@ -521,6 +522,13 @@ func smtpTextBody(cfg *config.SMTPConfig, item journal.Notification, payload smt
 	return body.String()
 }
 
+func digestHostLabel(payload smtpPayload) string {
+	if payload.Hosts != "" {
+		return payload.Hosts
+	}
+	return payload.Host
+}
+
 func smtpSubject(item journal.Notification, host, status string, isDigest bool) string {
 	if isDigest {
 		var meta struct {
@@ -528,13 +536,17 @@ func smtpSubject(item journal.Notification, host, status string, isDigest bool) 
 			Problems int `json:"problems"`
 		}
 		_ = json.Unmarshal([]byte(item.PayloadJSON), &meta)
+		label := "db-backup"
+		if strings.TrimSpace(host) != "" {
+			label += " [" + strings.TrimSpace(host) + "]"
+		}
 		switch {
 		case meta.Count == 0:
-			return cleanSMTPField("db-backup: digest (no new events)")
+			return cleanSMTPField(label + ": digest (no new events)")
 		case meta.Problems > 0:
-			return cleanSMTPField(fmt.Sprintf("db-backup: digest (%d events, %d failed)", meta.Count, meta.Problems))
+			return cleanSMTPField(fmt.Sprintf("%s: digest (%d events, %d failed)", label, meta.Count, meta.Problems))
 		default:
-			return cleanSMTPField(fmt.Sprintf("db-backup: digest (%d events, all succeeded)", meta.Count))
+			return cleanSMTPField(fmt.Sprintf("%s: digest (%d events, all succeeded)", label, meta.Count))
 		}
 	}
 	if strings.TrimSpace(host) != "" {
@@ -543,7 +555,7 @@ func smtpSubject(item journal.Notification, host, status string, isDigest bool) 
 	return cleanSMTPField("db-backup: " + item.JobName + " " + status)
 }
 
-func smtpDigestBody(body *strings.Builder, item journal.Notification, summary string, count, problems int, window string, fields map[string]bool, jobs, runs int) {
+func smtpDigestBody(body *strings.Builder, item journal.Notification, summary string, count, problems int, window string, fields map[string]bool, jobs, runs int, hosts string) {
 	if count == 0 {
 		fmt.Fprintf(body, "Backup digest: no new events\n")
 	} else if problems > 0 {
@@ -552,7 +564,14 @@ func smtpDigestBody(body *strings.Builder, item journal.Notification, summary st
 		fmt.Fprintf(body, "Backup digest: %d events, all succeeded\n", count)
 	}
 	if count > 0 && (jobs > 0 || runs > 0) {
-		fmt.Fprintf(body, "Collected from %d jobs in %d runs\n", jobs, runs)
+		fmt.Fprintf(body, "Collected from %d %s in %d %s\n", jobs, pluralNoun(jobs, "job"), runs, pluralNoun(runs, "run"))
+	}
+	if hosts != "" && FieldShown(fields, "host") {
+		label := "Host"
+		if strings.Contains(hosts, ", ") {
+			label = "Hosts"
+		}
+		fmt.Fprintf(body, "%s: %s\n", label, cleanSMTPField(hosts))
 	}
 	if window != "" && FieldShown(fields, "window") {
 		fmt.Fprintf(body, "Window: %s\n", cleanSMTPField(window))

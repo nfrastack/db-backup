@@ -61,7 +61,19 @@ func (ntfyProvider) Send(ctx context.Context, cfg map[string]any, item journal.N
 	}
 	title := decoded.Title
 	if title == "" {
-		title = "db-backup: " + item.JobName + " " + item.Status
+		if item.Type == journal.EventDigestReady {
+			var meta struct {
+				Count int `json:"count"`
+			}
+			_ = json.Unmarshal([]byte(item.PayloadJSON), &meta)
+			if meta.Count > 0 {
+				title = fmt.Sprintf("db-backup: digest (%d events)", meta.Count)
+			} else {
+				title = "db-backup: digest"
+			}
+		} else {
+			title = "db-backup: " + item.JobName + " " + item.Status
+		}
 	}
 	var titlePayload map[string]any
 	_ = json.Unmarshal([]byte(item.PayloadJSON), &titlePayload)

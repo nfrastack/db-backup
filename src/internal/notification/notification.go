@@ -233,16 +233,24 @@ func FormatBytes(n int64) string {
 }
 
 func PrefixDigestStatus(summary string) string {
-	failedJob := regexp.MustCompile(`\d+ (run|task)s? failed`)
+	return prefixDigestLines(summary, "[OK]", "[FAIL]")
+}
+
+func PrefixDigestEmoji(summary string) string {
+	return prefixDigestLines(summary, "✅", "❌")
+}
+
+func prefixDigestLines(summary, okMark, failMark string) string {
+	failedJob := regexp.MustCompile(`\bfailed\b`)
 	lines := strings.Split(summary, "\n")
 	for i, line := range lines {
-		if line == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "[") {
+		if line == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "[") || strings.HasPrefix(line, "✅") || strings.HasPrefix(line, "❌") {
 			continue
 		}
 		if failedJob.MatchString(line) {
-			lines[i] = "[FAIL] " + line
+			lines[i] = failMark + " " + line
 		} else {
-			lines[i] = "[OK] " + line
+			lines[i] = okMark + " " + line
 		}
 	}
 	return strings.Join(lines, "\n")

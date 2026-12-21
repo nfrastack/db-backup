@@ -95,6 +95,13 @@ func (genericHTTPProvider) Send(ctx context.Context, cfg map[string]any, item jo
 	return performHTTPRequest(ctx, client, req)
 }
 
+func pluralWord(count int, word string) string {
+	if count == 1 {
+		return word
+	}
+	return word + "s"
+}
+
 func toInt(value any) int {
 	switch v := value.(type) {
 	case int:
@@ -122,7 +129,11 @@ func communityText(item journal.Notification, payload map[string]any, fields map
 			text = fmt.Sprintf("Digest: %d events, all succeeded", int(count))
 		}
 		if count > 0 {
-			text += fmt.Sprintf("\nCollected from %d jobs in %d runs", toInt(payload["jobs"]), toInt(payload["runs"]))
+			jobs, runs := toInt(payload["jobs"]), toInt(payload["runs"])
+			text += fmt.Sprintf("\nCollected from %d %s in %d %s", jobs, pluralWord(jobs, "job"), runs, pluralWord(runs, "run"))
+		}
+		if hosts := payloadString(payload, "hosts"); hosts != "" && show("host") {
+			text += "\nHost: " + hosts
 		}
 		if window := core.FormatWindow(payloadString(payload, "since"), payloadString(payload, "until")); window != "" && show("window") {
 			text += "\nWindow: " + window
@@ -222,7 +233,11 @@ func supporterText(item journal.Notification, payload map[string]any, fields map
 			fmt.Fprintf(&text, "Backup digest: %d events, all succeeded", count)
 		}
 		if count > 0 {
-			fmt.Fprintf(&text, "\nCollected from %d jobs in %d runs", toInt(payload["jobs"]), toInt(payload["runs"]))
+			jobs, runs := toInt(payload["jobs"]), toInt(payload["runs"])
+			fmt.Fprintf(&text, "\nCollected from %d %s in %d %s", jobs, pluralWord(jobs, "job"), runs, pluralWord(runs, "run"))
+		}
+		if hosts := payloadString(payload, "hosts"); hosts != "" && show("host") {
+			fmt.Fprintf(&text, "\nHost: %s", hosts)
 		}
 		if window := core.FormatWindow(payloadString(payload, "since"), payloadString(payload, "until")); window != "" && show("window") {
 			fmt.Fprintf(&text, "\nWindow: %s", window)
@@ -360,7 +375,10 @@ func notificationTemplateData(cfg map[string]any, item journal.Notification) map
 	}
 	provider, _ := cfg["type"].(string)
 	if !strings.EqualFold(strings.TrimSpace(provider), "smtp") {
-		text += "\n\n" + core.DeliveryTag(item, core.EffectiveFormat(provider, cfg), "")
+		showTag, _ := cfg["delivery_tag"].(bool)
+		if showTag || isTest {
+			text += "\n\n" + core.DeliveryTag(item, core.EffectiveFormat(provider, cfg), "")
+		}
 	}
 	return map[string]any{
 		"EventID": item.EventKey, "Type": item.Type, "OccurredAt": item.OccurredAt,

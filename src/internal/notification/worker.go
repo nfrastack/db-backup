@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"text/template"
 	"time"
@@ -194,7 +193,6 @@ func renderDigestSummary(cfg map[string]any, events []journal.DigestEvent, since
 	}
 	problems := 0
 	values := make([]map[string]any, 0, len(events))
-	lines := make([]string, 0, len(events))
 	for _, event := range events {
 		payload := map[string]any{}
 		if json.Unmarshal([]byte(event.PayloadJSON), &payload) != nil {
@@ -209,11 +207,10 @@ func renderDigestSummary(cfg map[string]any, events []journal.DigestEvent, since
 			"Payload": payload, "Category": payload["category"], "Message": payload["message"],
 		}
 		values = append(values, value)
-		lines = append(lines, event.JobName+" "+event.Status)
 	}
 	data := map[string]any{
 		"Count": len(events), "Problems": problems, "Since": since, "Until": until,
-		"Events": values, "Text": strings.Join(lines, "\n"),
+		"Events": values, "Text": PrefixDigestEmoji(journal.SummarizeDigest(events)),
 	}
 	var rendered bytes.Buffer
 	if err := messageTemplate.Execute(&rendered, data); err != nil {

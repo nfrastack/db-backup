@@ -101,7 +101,7 @@ func RenderSMTPHTML(fields map[string]bool, footer string, item journal.Notifica
 	community := license.Edition() == "community"
 	isDigest := item.Type == journal.EventDigestReady
 	isRun := item.Type == journal.EventRunSucceeded || item.Type == journal.EventRunFailed
-	subject = smtpSubject(item, payload.Host, status, isDigest)
+	subject = smtpSubject(item, digestHostLabel(payload), status, isDigest)
 	if community {
 		fields = nil
 	}

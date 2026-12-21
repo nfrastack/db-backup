@@ -1676,11 +1676,21 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	problems := 0
 	jobs := map[string]bool{}
 	runs := map[string]bool{}
+	hostSeen := map[string]bool{}
+	var hosts []string
 	usage := map[string]*digestRunUsage{}
 	var usageOrder []string
 	for _, item := range shown {
 		if item.status == StatusFailed || item.status == StatusTimedOut {
 			problems++
+		}
+		var hostMeta struct {
+			Host string `json:"host"`
+		}
+		_ = json.Unmarshal([]byte(item.payloadJSON), &hostMeta)
+		if hostMeta.Host != "" && !hostSeen[hostMeta.Host] {
+			hostSeen[hostMeta.Host] = true
+			hosts = append(hosts, hostMeta.Host)
 		}
 		if item.jobName != "" {
 			jobs[item.jobName] = true
@@ -1724,6 +1734,9 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 		"jobs": len(jobs), "runs": len(runs),
 		"job_stats": digestJobStats(usage, usageOrder),
 		"since":     since.UTC().Format(time.RFC3339), "until": now.UTC().Format(time.RFC3339),
+	}
+	if len(hosts) > 0 {
+		payloadMap["hosts"] = strings.Join(hosts, ", ")
 	}
 	if len(customSummary) > 0 && customSummary[0] {
 		payloadMap["custom_summary"] = true
@@ -1809,6 +1822,8 @@ func digestSummary(items []digestItem) string {
 	}
 	type jobStat struct {
 		order     int
+		name      string
+		host      string
 		runs      int
 		runOK     int
 		runFail   int
@@ -1822,6 +1837,7 @@ func digestSummary(items []digestItem) string {
 	type opStat struct {
 		op       string
 		job      string
+		host     string
 		ok, fail int
 		first    time.Time
 		last     time.Time
@@ -1832,11 +1848,17 @@ func digestSummary(items []digestItem) string {
 	ops := map[string]*opStat{}
 	var opsOrder []string
 	for _, item := range items {
+		var payload struct {
+			Category string `json:"category"`
+			Message  string `json:"message"`
+			Host     string `json:"host"`
+		}
+		_ = json.Unmarshal([]byte(item.payloadJSON), &payload)
 		if op, status, isOp := digestOperation(item.eventType); isOp {
-			key := op + "\x00" + item.jobName
+			key := op + "\x00" + item.jobName + "\x00" + payload.Host
 			st := ops[key]
 			if st == nil {
-				st = &opStat{op: op, job: item.jobName}
+				st = &opStat{op: op, job: item.jobName, host: payload.Host}
 				ops[key] = st
 				opsOrder = append(opsOrder, key)
 			}
@@ -1852,20 +1874,17 @@ func digestSummary(items []digestItem) string {
 			case StatusFailed:
 				st.fail++
 				if st.failMsg == "" {
-					var opPayload struct {
-						Message string `json:"message"`
-					}
-					_ = json.Unmarshal([]byte(item.payloadJSON), &opPayload)
-					st.failMsg = opPayload.Message
+					st.failMsg = payload.Message
 				}
 			}
 			continue
 		}
-		st := jobs[item.jobName]
+		key := item.jobName + "\x00" + payload.Host
+		st := jobs[key]
 		if st == nil {
-			st = &jobStat{tasks: map[string]taskState{}}
-			jobs[item.jobName] = st
-			order = append(order, item.jobName)
+			st = &jobStat{name: item.jobName, host: payload.Host, tasks: map[string]taskState{}}
+			jobs[key] = st
+			order = append(order, key)
 		}
 		if st.first.IsZero() || item.occurredAt.Before(st.first) {
 			st.first = item.occurredAt
@@ -1873,11 +1892,6 @@ func digestSummary(items []digestItem) string {
 		if item.occurredAt.After(st.last) {
 			st.last = item.occurredAt
 		}
-		var payload struct {
-			Category string `json:"category"`
-			Message  string `json:"message"`
-		}
-		_ = json.Unmarshal([]byte(item.payloadJSON), &payload)
 		if item.taskName == "" {
 			if item.eventType == EventRunStarted {
 				continue
@@ -1916,13 +1930,17 @@ func digestSummary(items []digestItem) string {
 		if first.IsZero() {
 			return ""
 		}
-		if last.IsZero() || last.Equal(first) {
-			return first.UTC().Format("2006-01-02 15:04 UTC")
+		first, last = first.Local(), last.Local()
+		if last.IsZero() || last.Truncate(time.Second).Equal(first.Truncate(time.Second)) {
+			return first.Format("2006-01-02 15:04:05 MST")
 		}
-		if first.UTC().Format("2006-01-02") == last.UTC().Format("2006-01-02") {
-			return first.UTC().Format("2006-01-02 15:04") + "-" + last.UTC().Format("15:04 UTC")
+		if last.Sub(first) < time.Minute {
+			return first.Format("2006-01-02 15:04:05") + "-" + last.Format("15:04:05 MST")
 		}
-		return first.UTC().Format("2006-01-02 15:04 UTC") + " - " + last.UTC().Format("2006-01-02 15:04 UTC")
+		if first.Format("2006-01-02") == last.Format("2006-01-02") {
+			return first.Format("2006-01-02 15:04") + "-" + last.Format("15:04 MST")
+		}
+		return first.Format("2006-01-02 15:04 MST") + " - " + last.Format("2006-01-02 15:04 MST")
 	}
 	var lines []string
 	for _, name := range order {
@@ -1951,7 +1969,7 @@ func digestSummary(items []digestItem) string {
 			}
 			parts = append(parts, summary)
 		}
-		line := name + ": " + strings.Join(parts, "; ")
+		line := digestLabel(st.name, st.host) + ": " + strings.Join(parts, "; ")
 		if r := formatRange(st.first, st.last); r != "" {
 			line += " (" + r + ")"
 		}
@@ -1992,7 +2010,7 @@ func digestSummary(items []digestItem) string {
 		if jobName == "" {
 			jobName = "(manual)"
 		}
-		line := st.op + " " + jobName + ": " + strings.Join(parts, ", ")
+		line := st.op + " " + digestLabel(jobName, st.host) + ": " + strings.Join(parts, ", ")
 		if r := formatRange(st.first, st.last); r != "" {
 			line += " (" + r + ")"
 		}
@@ -2002,6 +2020,17 @@ func digestSummary(items []digestItem) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func SummarizeDigest(events []DigestEvent) string {
+	items := make([]digestItem, 0, len(events))
+	for _, event := range events {
+		items = append(items, digestItem{
+			jobName: event.JobName, eventType: event.EventType, status: event.Status,
+			taskName: event.TaskName, runID: event.RunID, payloadJSON: event.PayloadJSON, occurredAt: event.OccurredAt,
+		})
+	}
+	return digestSummary(items)
 }
 
 func digestOperation(eventType string) (string, string, bool) {
@@ -2014,6 +2043,13 @@ func digestOperation(eventType string) (string, string, bool) {
 		return "", "", false
 	}
 	return op, status, true
+}
+
+func digestLabel(name, host string) string {
+	if host == "" {
+		return name
+	}
+	return name + " @ " + host
 }
 
 func pluralS(n int) string {
