@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"text/template"
 	"time"
@@ -192,8 +193,12 @@ func renderDigestSummary(cfg map[string]any, events []journal.DigestEvent, since
 		return "", fmt.Errorf("parse digest template: %w", err)
 	}
 	problems := 0
+	count := 0
 	values := make([]map[string]any, 0, len(events))
 	for _, event := range events {
+		if !strings.HasSuffix(event.EventType, ".started") {
+			count++
+		}
 		payload := map[string]any{}
 		if json.Unmarshal([]byte(event.PayloadJSON), &payload) != nil {
 			payload = map[string]any{}
@@ -209,7 +214,7 @@ func renderDigestSummary(cfg map[string]any, events []journal.DigestEvent, since
 		values = append(values, value)
 	}
 	data := map[string]any{
-		"Count": len(events), "Problems": problems, "Since": since, "Until": until,
+		"Count": count, "Problems": problems, "Since": since, "Until": until,
 		"Events": values, "Text": PrefixDigestEmoji(journal.SummarizeDigest(events)),
 	}
 	var rendered bytes.Buffer

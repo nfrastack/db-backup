@@ -1674,6 +1674,7 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 		eventKey = "digest:" + strconv.FormatInt(items[0].id, 10) + ":" + strconv.FormatInt(now.UnixNano(), 10)
 	}
 	problems := 0
+	count := 0
 	jobs := map[string]bool{}
 	runs := map[string]bool{}
 	hostSeen := map[string]bool{}
@@ -1683,6 +1684,9 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	for _, item := range shown {
 		if item.status == StatusFailed || item.status == StatusTimedOut {
 			problems++
+		}
+		if !strings.HasSuffix(item.eventType, ".started") {
+			count++
 		}
 		var hostMeta struct {
 			Host string `json:"host"`
@@ -1730,7 +1734,7 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 		}
 	}
 	payloadMap := map[string]any{
-		"message": summary, "count": len(shown), "problems": problems,
+		"message": summary, "count": count, "problems": problems,
 		"jobs": len(jobs), "runs": len(runs),
 		"job_stats": digestJobStats(usage, usageOrder),
 		"since":     since.UTC().Format(time.RFC3339), "until": now.UTC().Format(time.RFC3339),
