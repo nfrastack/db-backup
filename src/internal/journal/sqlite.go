@@ -92,6 +92,27 @@ func ensureInstanceColumns(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+func tempDir() string {
+	return firstWritableDir([]string{os.Getenv("SQLITE_TMPDIR"), os.Getenv("TMPDIR"), os.TempDir(), "/var/tmp", "/usr/tmp", "/tmp", "."})
+}
+
+func firstWritableDir(candidates []string) string {
+	for _, dir := range candidates {
+		if dir == "" {
+			continue
+		}
+		file, err := os.CreateTemp(dir, "dbb-temp-*")
+		if err != nil {
+			continue
+		}
+		name := file.Name()
+		file.Close()
+		os.Remove(name)
+		return dir
+	}
+	return ""
+}
+
 func openSQLite(cfg Config) (*sql.DB, Dialect, error) {
 	if cfg.StateDir == "" {
 		return nil, nil, errors.New("state directory is required")
@@ -103,6 +124,9 @@ func openSQLite(cfg Config) (*sql.DB, Dialect, error) {
 	u := url.URL{Scheme: "file", Path: path}
 	query := u.Query()
 	query.Add("_pragma", "busy_timeout(5000)")
+	if tempDir() == "" {
+		query.Add("_pragma", "temp_store(MEMORY)")
+	}
 	if cfg.ReadOnly {
 		query.Set("mode", "ro")
 	} else {
