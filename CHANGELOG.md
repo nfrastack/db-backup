@@ -43,6 +43,8 @@
    ### Changed
      - dump modifications
        - (postgres) continued work at failing as opposed to omitting data
+       - (postgres) order views by dependency
+       - (postgres) keep policies when row security is disabled
      - update migration for journal to 2
 
 ## 5.2.0 2026-12-13 <code at nfrastack dot com>

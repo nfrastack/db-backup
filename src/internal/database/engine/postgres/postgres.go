@@ -2739,15 +2739,11 @@ func (d *Dumper) dumpRowSecurity(w io.Writer, dbName string, tables []string) er
 				"FROM pg_catalog.pg_class c "+
 				"JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "+
 				"WHERE n.nspname = $1 AND c.relname = $2", schema, table).Scan(&enabled, &force)
-		if err != nil || !enabled {
+		if err != nil {
 			continue
 		}
 		qt := quotePGIdent(schema) + "." + quotePGIdent(table)
-		fmt.Fprintf(w, "\n-- Row security: %s.%s\n", schema, table)
-		fmt.Fprintf(w, "ALTER TABLE %s ENABLE ROW LEVEL SECURITY;\n", qt)
-		if force {
-			fmt.Fprintf(w, "ALTER TABLE %s FORCE ROW LEVEL SECURITY;\n", qt)
-		}
+		var policies strings.Builder
 		rows, err := d.conn.Query(d.ctxOrBg(),
 			"SELECT p.polname, p.polpermissive, "+
 				"CASE WHEN p.polroles = '{0}'::oid[] THEN 'PUBLIC' "+
@@ -2797,11 +2793,22 @@ func (d *Dumper) dumpRowSecurity(w io.Writer, dbName string, tables []string) er
 			log.Trace("postgres", "policy dumped", "database", dbName,
 				"table", t, "policy", name)
 			if d.Drops {
-				fmt.Fprintf(w, "DROP POLICY IF EXISTS %s ON %s;\n", quotePGIdent(name), qt)
+				fmt.Fprintf(&policies, "DROP POLICY IF EXISTS %s ON %s;\n", quotePGIdent(name), qt)
 			}
-			fmt.Fprint(w, sb.String())
+			policies.WriteString(sb.String())
 		}
 		rows.Close()
+		if !enabled && !force && policies.Len() == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "\n-- Row security: %s.%s\n", schema, table)
+		if enabled {
+			fmt.Fprintf(w, "ALTER TABLE %s ENABLE ROW LEVEL SECURITY;\n", qt)
+		}
+		if force {
+			fmt.Fprintf(w, "ALTER TABLE %s FORCE ROW LEVEL SECURITY;\n", qt)
+		}
+		fmt.Fprint(w, policies.String())
 	}
 	log.Debug("postgres", "row security done", "database", dbName,
 		"count", count, "elapsed", time.Since(start).Round(time.Millisecond).String())
@@ -2809,7 +2816,7 @@ func (d *Dumper) dumpRowSecurity(w io.Writer, dbName string, tables []string) er
 }
 
 type viewRef struct {
-	oid                uint32
+	oid               uint32
 	schema, name, def string
 }
 
