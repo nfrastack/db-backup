@@ -10,6 +10,7 @@ prepare_service defaults
 # legacy backwards compatible command
 
 CONFIG_FILE_PATH="${CONFIG_PATH%/}/${CONFIG_FILE}"
+[ -n "${STATE_PATH:-}" ] && export DBBACKUP_HOME="${STATE_PATH}"
 
 if [ -f "${CONFIG_FILE_PATH}" ]; then
     exec s6-setuidgid "${DBBACKUP_USER}" /app/dbb --config "${CONFIG_FILE_PATH}" restore "$@"

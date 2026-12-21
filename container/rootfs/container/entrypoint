@@ -28,6 +28,7 @@ if [ "${MODE,,}" = "manual" ] && var_nottrue "${MANUAL_RUN_FOREVER}"; then
         dbbackup_boot_config
     fi
     CONFIG_FILE_PATH="${CONFIG_PATH%/}/${CONFIG_FILE}"
+    [ -n "${STATE_PATH:-}" ] && export DBBACKUP_HOME="${STATE_PATH}"
     if [ ! -f "${CONFIG_FILE_PATH}" ]; then
         print_error "No config at ${CONFIG_FILE_PATH} - set DB* environment variables or mount a db-backup.yml"
         exit 1

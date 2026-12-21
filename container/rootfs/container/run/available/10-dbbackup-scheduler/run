@@ -11,6 +11,7 @@ check_container_initialized
 check_service_initialized init 10-dbbackup
 
 CONFIG_FILE_PATH="${CONFIG_PATH%/}/${CONFIG_FILE}"
+[ -n "${STATE_PATH:-}" ] && export DBBACKUP_HOME="${STATE_PATH}"
 liftoff
 
 case "${MODE,,}" in
