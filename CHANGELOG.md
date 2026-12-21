@@ -1,3 +1,9 @@
+## 5.2.2 2026-12-21 <code at nfrastack dot com>
+
+   ### Changed
+     - journal modifications
+       - (sqlite) create fallback tmpdir lookup and fallback to memory for temporary journal operations
+
 ## 5.2.1 2026-12-21 <code at nfrastack dot com>
 
    ### Changed
