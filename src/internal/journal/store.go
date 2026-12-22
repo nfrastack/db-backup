@@ -1821,8 +1821,10 @@ func digestJobStats(usage map[string]*digestRunUsage, order []string) []map[stri
 
 func digestSummary(items []digestItem) string {
 	type taskState struct {
-		status string
-		detail string
+		status   string
+		detail   string
+		name     string
+		database string
 	}
 	type jobStat struct {
 		order     int
@@ -1856,6 +1858,7 @@ func digestSummary(items []digestItem) string {
 			Category string `json:"category"`
 			Message  string `json:"message"`
 			Host     string `json:"host"`
+			Database string `json:"database"`
 		}
 		_ = json.Unmarshal([]byte(item.payloadJSON), &payload)
 		if op, status, isOp := digestOperation(item.eventType); isOp {
@@ -1921,13 +1924,14 @@ func digestSummary(items []digestItem) string {
 		if detail == "" {
 			detail = payload.Category
 		}
-		if _, seen := st.tasks[item.taskName]; !seen {
-			st.taskOrder = append(st.taskOrder, item.taskName)
+		taskKey := item.runID + "\x00" + item.taskName + "\x00" + payload.Database
+		if _, seen := st.tasks[taskKey]; !seen {
+			st.taskOrder = append(st.taskOrder, taskKey)
 		}
 		if item.status == StatusSucceeded || item.status == StatusFailed {
-			st.tasks[item.taskName] = taskState{status: item.status, detail: detail}
-		} else if _, ok := st.tasks[item.taskName]; !ok {
-			st.tasks[item.taskName] = taskState{status: item.status}
+			st.tasks[taskKey] = taskState{name: item.taskName, database: payload.Database, status: item.status, detail: detail}
+		} else if _, ok := st.tasks[taskKey]; !ok {
+			st.tasks[taskKey] = taskState{name: item.taskName, database: payload.Database, status: item.status}
 		}
 	}
 	formatRange := func(first, last time.Time) string {
@@ -1958,8 +1962,15 @@ func digestSummary(items []digestItem) string {
 			}
 		}
 		succeeded, failed := 0, 0
+		var databases []string
+		seenDB := map[string]bool{}
 		for _, task := range st.taskOrder {
-			switch st.tasks[task].status {
+			ts := st.tasks[task]
+			if ts.database != "" && !seenDB[ts.database] {
+				seenDB[ts.database] = true
+				databases = append(databases, ts.database)
+			}
+			switch ts.status {
 			case StatusSucceeded:
 				succeeded++
 			case StatusFailed:
@@ -1971,7 +1982,13 @@ func digestSummary(items []digestItem) string {
 			if failed > 0 {
 				summary = fmt.Sprintf("%d task%s failed, %d succeeded", failed, pluralS(failed), succeeded)
 			}
+			if len(databases) > 1 {
+				summary += " over " + digestDatabaseList(databases)
+			}
 			parts = append(parts, summary)
+		}
+		if len(parts) == 0 {
+			continue
 		}
 		line := digestLabel(st.name, st.host) + ": " + strings.Join(parts, "; ")
 		if r := formatRange(st.first, st.last); r != "" {
@@ -1991,7 +2008,7 @@ func digestSummary(items []digestItem) string {
 			if ts.status != StatusFailed || ts.detail == "" || shown >= 3 {
 				continue
 			}
-			lines = append(lines, "  failed: "+task+" - "+oneLine(ts.detail))
+			lines = append(lines, "  failed: "+ts.name+" - "+oneLine(ts.detail))
 			shown++
 		}
 		if failed > shown {
@@ -2047,6 +2064,19 @@ func digestOperation(eventType string) (string, string, bool) {
 		return "", "", false
 	}
 	return op, status, true
+}
+
+func digestDatabaseList(databases []string) string {
+	const maxShown = 6
+	shown := databases
+	if len(shown) > maxShown {
+		shown = shown[:maxShown]
+	}
+	list := fmt.Sprintf("%d databases (%s", len(databases), strings.Join(shown, ", "))
+	if len(databases) > len(shown) {
+		list += fmt.Sprintf(", +%d more", len(databases)-len(shown))
+	}
+	return list + ")"
 }
 
 func digestLabel(name, host string) string {

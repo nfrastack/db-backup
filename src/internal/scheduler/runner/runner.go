@@ -63,6 +63,7 @@ type TaskEvent struct {
 	TaskSeq       int
 	Phase         string
 	Name          string
+	Database      string
 	Status        string
 	Attempt       int
 	OccurredAt    time.Time
@@ -555,7 +556,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		}
 		emitTaskEvent(job, TaskEvent{
 			Action: action, RunID: job.RunID, TaskID: taskID, TaskSeq: taskSeqByID[taskID],
-			Phase: "phase", Name: taskNameByID[taskID], Status: status, Attempt: 1,
+			Phase: "phase", Name: taskNameByID[taskID], Database: dbName, Status: status, Attempt: 1,
 			OccurredAt: time.Now().UTC(), ErrorCategory: category, ErrorMessage: message,
 		})
 	}
@@ -583,7 +584,7 @@ func Run(ctx context.Context, job config.JobConfig, trigger string) (err error) 
 		taskNameByID[taskID] = name
 		emitTaskEvent(job, TaskEvent{
 			Action: "create", RunID: job.RunID, TaskID: taskID, TaskSeq: seq,
-			Phase: "phase", Name: name, Status: "queued", Attempt: 1, OccurredAt: time.Now().UTC(),
+			Phase: "phase", Name: name, Database: dbName, Status: "queued", Attempt: 1, OccurredAt: time.Now().UTC(),
 		})
 	}
 	addTask("dump", 1, "Dump")

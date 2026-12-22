@@ -48,6 +48,9 @@ func recordJournalNotificationTask(job config.JobConfig, event runner.TaskEvent)
 	if eventType == "" {
 		return
 	}
+	if event.Database != "" {
+		payload["database"] = event.Database
+	}
 	key := event.RunID + ":" + event.TaskID + ":" + strings.TrimPrefix(eventType, "task.")
 	if err := notification.Emit(context.Background(), globalJournalConfig, job.NotificationCfg, journal.NotificationEvent{
 		Key: key, RunID: event.RunID, Type: eventType, Severity: severity, JobName: job.Name,
