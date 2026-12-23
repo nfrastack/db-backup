@@ -105,66 +105,156 @@ dbbackup_boot_config() {
     dbbackup_generate_helpers
 }
 
-_dbbackup_generate_notification_profile() {
+_dbbackup_notification_profile_env() {
     local profile="$1" config="$2"
     export DBB_V="${profile}"
-    if yq -e '.profiles.notifications[strenv(DBB_V)] != null' "${config}" >/dev/null 2>&1; then
-        return 0
-    fi
-    local events webhook_url webhook_secret
-    local smtp_host smtp_port smtp_user smtp_pass smtp_from smtp_to smtp_tls
-    local ntfy_url ntfy_topic ntfy_token
-    local matrix_url matrix_room matrix_token
-    events="$(_dbbackup_getv "01" NOTIFICATIONS_EVENTS "")"
-    webhook_url="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_URL "")"
-    webhook_secret="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_SECRET "")"
+    local smtp_host smtp_port smtp_username smtp_password smtp_from smtp_to smtp_bcc smtp_tls smtp_subject smtp_template smtp_format smtp_html smtp_theme smtp_theme_css smtp_footer smtp_delivery_headers smtp_delivery_tag ntfy_url ntfy_topic ntfy_token ntfy_title ntfy_format ntfy_priority ntfy_tags ntfy_click matrix_url matrix_room matrix_token matrix_format webhook_url webhook_secret
+    local DBB_DIGEST_KEY DBB_DIGEST_VAL
+    # smtp
     smtp_host="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_HOST "")"
     smtp_port="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_PORT "")"
-    smtp_user="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_USERNAME "")"
-    smtp_pass="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_PASSWORD "")"
+    smtp_username="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_USERNAME "")"
+    smtp_password="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_PASSWORD "")"
     smtp_from="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_FROM "")"
     smtp_to="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_TO "")"
+    smtp_bcc="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_BCC "")"
     smtp_tls="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_TLS "")"
+    smtp_subject="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_SUBJECT "")"
+    smtp_template="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_TEMPLATE "")"
+    smtp_format="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_FORMAT "")"
+    smtp_html="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_HTML "")"
+    smtp_theme="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_THEME "")"
+    smtp_theme_css="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_THEME_CSS "")"
+    smtp_footer="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_FOOTER "")"
+    smtp_delivery_headers="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_DELIVERY_HEADERS "")"
+    smtp_delivery_tag="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_DELIVERY_TAG "")"
+    smtp_digest_interval="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_DIGEST_INTERVAL "")"
+    smtp_digest_since="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_DIGEST_SINCE "")"
+    smtp_digest_send_when="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_DIGEST_SEND_WHEN "")"
+    smtp_digest_tasks="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_DIGEST_TASKS "")"
+    smtp_digest_template="$(_dbbackup_getv "01" NOTIFICATIONS_SMTP_DIGEST_TEMPLATE "")"
+    # ntfy
     ntfy_url="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_URL "")"
     ntfy_topic="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_TOPIC "")"
     ntfy_token="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_TOKEN "")"
+    ntfy_title="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_TITLE "")"
+    ntfy_format="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_FORMAT "")"
+    ntfy_priority="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_PRIORITY "")"
+    ntfy_tags="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_TAGS "")"
+    ntfy_click="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_CLICK "")"
+    ntfy_digest_interval="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_DIGEST_INTERVAL "")"
+    ntfy_digest_since="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_DIGEST_SINCE "")"
+    ntfy_digest_send_when="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_DIGEST_SEND_WHEN "")"
+    ntfy_digest_tasks="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_DIGEST_TASKS "")"
+    ntfy_digest_template="$(_dbbackup_getv "01" NOTIFICATIONS_NTFY_DIGEST_TEMPLATE "")"
+    # matrix
     matrix_url="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_URL "")"
     matrix_room="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_ROOM "")"
     matrix_token="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_TOKEN "")"
-    if [ -z "${webhook_url}${smtp_host}${ntfy_url}${matrix_url}" ]; then
-        return 1
-    fi
-    yq -i '.profiles.notifications[strenv(DBB_V)] = {}' "${config}"
-    if [ -n "${events}" ]; then
-        export DBB_EVENTS="$(printf '%s' "${events}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd, -)"
-        yq -i '.profiles.notifications[strenv(DBB_V)].events = (strenv(DBB_EVENTS) | split(","))' "${config}"
-    fi
-    if [ -n "${webhook_url}" ]; then
-        export DBB_WEBHOOK_URL="${webhook_url}"
-        yq -i '.profiles.notifications[strenv(DBB_V)].webhook = {"url": strenv(DBB_WEBHOOK_URL)}' "${config}"
-        if [ -n "${webhook_secret}" ]; then
-            export DBB_WEBHOOK_SECRET="${webhook_secret}"
-            yq -i '.profiles.notifications[strenv(DBB_V)].webhook.secret = strenv(DBB_WEBHOOK_SECRET)' "${config}"
-        fi
-    fi
+    matrix_format="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_FORMAT "")"
+    matrix_digest_interval="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_DIGEST_INTERVAL "")"
+    matrix_digest_since="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_DIGEST_SINCE "")"
+    matrix_digest_send_when="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_DIGEST_SEND_WHEN "")"
+    matrix_digest_tasks="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_DIGEST_TASKS "")"
+    matrix_digest_template="$(_dbbackup_getv "01" NOTIFICATIONS_MATRIX_DIGEST_TEMPLATE "")"
+    # webhook
+    webhook_url="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_URL "")"
+    webhook_secret="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_SECRET "")"
+    webhook_digest_interval="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_DIGEST_INTERVAL "")"
+    webhook_digest_since="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_DIGEST_SINCE "")"
+    webhook_digest_send_when="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_DIGEST_SEND_WHEN "")"
+    webhook_digest_tasks="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_DIGEST_TASKS "")"
+    webhook_digest_template="$(_dbbackup_getv "01" NOTIFICATIONS_WEBHOOK_DIGEST_TEMPLATE "")"
     if [ -n "${smtp_host}" ]; then
         export DBB_SMTP_HOST="${smtp_host}"
-        yq -i '.profiles.notifications[strenv(DBB_V)].smtp = {"host": strenv(DBB_SMTP_HOST)}' "${config}"
+        yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp = {"type": "smtp", "host": strenv(DBB_SMTP_HOST)}' "${config}"
         if [ -n "${smtp_port}" ]; then
             export DBB_SMTP_PORT="${smtp_port}"
-            yq -i '.profiles.notifications[strenv(DBB_V)].smtp.port = (strenv(DBB_SMTP_PORT) | tonumber)' "${config}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.port = (strenv(DBB_SMTP_PORT) | tonumber)' "${config}"
         fi
-        for pair in "username:${smtp_user}" "password:${smtp_pass}" "from:${smtp_from}" "tls:${smtp_tls}"; do
-            key="${pair%%:*}"
-            val="${pair#*:}"
-            if [ -n "${val}" ]; then
-                export DBB_SMTP_VAL="${val}" DBB_SMTP_KEY="${key}"
-                yq -i '.profiles.notifications[strenv(DBB_V)].smtp[strenv(DBB_SMTP_KEY)] = strenv(DBB_SMTP_VAL)' "${config}"
-            fi
-        done
+        if [ -n "${smtp_username}" ]; then
+            export DBB_SMTP_USERNAME="${smtp_username}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.username = strenv(DBB_SMTP_USERNAME)' "${config}"
+        fi
+        if [ -n "${smtp_password}" ]; then
+            export DBB_SMTP_PASSWORD="${smtp_password}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.password = strenv(DBB_SMTP_PASSWORD)' "${config}"
+        fi
+        if [ -n "${smtp_from}" ]; then
+            export DBB_SMTP_FROM="${smtp_from}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.from = strenv(DBB_SMTP_FROM)' "${config}"
+        fi
         if [ -n "${smtp_to}" ]; then
             export DBB_SMTP_TO="$(printf '%s' "${smtp_to}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd, -)"
-            yq -i '.profiles.notifications[strenv(DBB_V)].smtp.to = (strenv(DBB_SMTP_TO) | split(","))' "${config}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.to = (strenv(DBB_SMTP_TO) | split(","))' "${config}"
+        fi
+        if [ -n "${smtp_bcc}" ]; then
+            export DBB_SMTP_BCC="$(printf '%s' "${smtp_bcc}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd, -)"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.bcc = (strenv(DBB_SMTP_BCC) | split(","))' "${config}"
+        fi
+        if [ -n "${smtp_tls}" ]; then
+            export DBB_SMTP_TLS="${smtp_tls}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.tls = strenv(DBB_SMTP_TLS)' "${config}"
+        fi
+        if [ -n "${smtp_subject}" ]; then
+            export DBB_SMTP_SUBJECT="${smtp_subject}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.subject = strenv(DBB_SMTP_SUBJECT)' "${config}"
+        fi
+        if [ -n "${smtp_template}" ]; then
+            export DBB_SMTP_TEMPLATE="${smtp_template}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.template = strenv(DBB_SMTP_TEMPLATE)' "${config}"
+        fi
+        if [ -n "${smtp_format}" ]; then
+            export DBB_SMTP_FORMAT="${smtp_format}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.format = strenv(DBB_SMTP_FORMAT)' "${config}"
+        fi
+        if [ -n "${smtp_html}" ]; then
+            DBB_SMTP_HTML="$(_dbbackup_tyone "${smtp_html}")"
+            export DBB_SMTP_HTML
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.html = (strenv(DBB_SMTP_HTML) == "true")' "${config}"
+        fi
+        if [ -n "${smtp_theme}" ]; then
+            export DBB_SMTP_THEME="${smtp_theme}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.theme = strenv(DBB_SMTP_THEME)' "${config}"
+        fi
+        if [ -n "${smtp_theme_css}" ]; then
+            export DBB_SMTP_THEME_CSS="${smtp_theme_css}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.theme_css = strenv(DBB_SMTP_THEME_CSS)' "${config}"
+        fi
+        if [ -n "${smtp_footer}" ]; then
+            export DBB_SMTP_FOOTER="${smtp_footer}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.footer = strenv(DBB_SMTP_FOOTER)' "${config}"
+        fi
+        if [ -n "${smtp_delivery_headers}" ]; then
+            DBB_SMTP_DELIVERY_HEADERS="$(_dbbackup_tyone "${smtp_delivery_headers}")"
+            export DBB_SMTP_DELIVERY_HEADERS
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.delivery_headers = (strenv(DBB_SMTP_DELIVERY_HEADERS) == "true")' "${config}"
+        fi
+        if [ -n "${smtp_delivery_tag}" ]; then
+            DBB_SMTP_DELIVERY_TAG="$(_dbbackup_tyone "${smtp_delivery_tag}")"
+            export DBB_SMTP_DELIVERY_TAG
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.delivery_tag = (strenv(DBB_SMTP_DELIVERY_TAG) == "true")' "${config}"
+        fi
+        if [ -n "${smtp_digest_interval}" ]; then
+            export DBB_SMTP_DIGEST_INTERVAL="${smtp_digest_interval}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.digest.interval = strenv(DBB_SMTP_DIGEST_INTERVAL)' "${config}"
+        fi
+        if [ -n "${smtp_digest_since}" ]; then
+            export DBB_SMTP_DIGEST_SINCE="${smtp_digest_since}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.digest.since = strenv(DBB_SMTP_DIGEST_SINCE)' "${config}"
+        fi
+        if [ -n "${smtp_digest_send_when}" ]; then
+            export DBB_SMTP_DIGEST_SEND_WHEN="${smtp_digest_send_when}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.digest.send_when = strenv(DBB_SMTP_DIGEST_SEND_WHEN)' "${config}"
+        fi
+        if [ -n "${smtp_digest_tasks}" ]; then
+            DBB_SMTP_DIGEST_TASKS="$(_dbbackup_tyone "${smtp_digest_tasks}")"
+            export DBB_SMTP_DIGEST_TASKS
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.digest.tasks = (strenv(DBB_SMTP_DIGEST_TASKS) == "true")' "${config}"
+        fi
+        if [ -n "${smtp_digest_template}" ]; then
+            export DBB_SMTP_DIGEST_TEMPLATE="${smtp_digest_template}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.smtp.digest.template = strenv(DBB_SMTP_DIGEST_TEMPLATE)' "${config}"
         fi
     fi
     if [ -n "${ntfy_url}" ]; then
@@ -178,6 +268,47 @@ _dbbackup_generate_notification_profile() {
             export DBB_NTFY_TOKEN="${ntfy_token}"
             yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.token = strenv(DBB_NTFY_TOKEN)' "${config}"
         fi
+        if [ -n "${ntfy_title}" ]; then
+            export DBB_NTFY_TITLE="${ntfy_title}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.title = strenv(DBB_NTFY_TITLE)' "${config}"
+        fi
+        if [ -n "${ntfy_format}" ]; then
+            export DBB_NTFY_FORMAT="${ntfy_format}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.format = strenv(DBB_NTFY_FORMAT)' "${config}"
+        fi
+        if [ -n "${ntfy_priority}" ]; then
+            export DBB_NTFY_PRIORITY="${ntfy_priority}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.priority = (strenv(DBB_NTFY_PRIORITY) | tonumber)' "${config}"
+        fi
+        if [ -n "${ntfy_tags}" ]; then
+            export DBB_NTFY_TAGS="$(printf '%s' "${ntfy_tags}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd, -)"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.tags = (strenv(DBB_NTFY_TAGS) | split(","))' "${config}"
+        fi
+        if [ -n "${ntfy_click}" ]; then
+            export DBB_NTFY_CLICK="${ntfy_click}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.click = strenv(DBB_NTFY_CLICK)' "${config}"
+        fi
+        if [ -n "${ntfy_digest_interval}" ]; then
+            export DBB_NTFY_DIGEST_INTERVAL="${ntfy_digest_interval}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.digest.interval = strenv(DBB_NTFY_DIGEST_INTERVAL)' "${config}"
+        fi
+        if [ -n "${ntfy_digest_since}" ]; then
+            export DBB_NTFY_DIGEST_SINCE="${ntfy_digest_since}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.digest.since = strenv(DBB_NTFY_DIGEST_SINCE)' "${config}"
+        fi
+        if [ -n "${ntfy_digest_send_when}" ]; then
+            export DBB_NTFY_DIGEST_SEND_WHEN="${ntfy_digest_send_when}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.digest.send_when = strenv(DBB_NTFY_DIGEST_SEND_WHEN)' "${config}"
+        fi
+        if [ -n "${ntfy_digest_tasks}" ]; then
+            DBB_NTFY_DIGEST_TASKS="$(_dbbackup_tyone "${ntfy_digest_tasks}")"
+            export DBB_NTFY_DIGEST_TASKS
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.digest.tasks = (strenv(DBB_NTFY_DIGEST_TASKS) == "true")' "${config}"
+        fi
+        if [ -n "${ntfy_digest_template}" ]; then
+            export DBB_NTFY_DIGEST_TEMPLATE="${ntfy_digest_template}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.ntfy.digest.template = strenv(DBB_NTFY_DIGEST_TEMPLATE)' "${config}"
+        fi
     fi
     if [ -n "${matrix_url}" ]; then
         export DBB_MATRIX_URL="${matrix_url}"
@@ -190,7 +321,80 @@ _dbbackup_generate_notification_profile() {
             export DBB_MATRIX_TOKEN="${matrix_token}"
             yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix.token = strenv(DBB_MATRIX_TOKEN)' "${config}"
         fi
+        if [ -n "${matrix_format}" ]; then
+            export DBB_MATRIX_FORMAT="${matrix_format}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix.format = strenv(DBB_MATRIX_FORMAT)' "${config}"
+        fi
+        if [ -n "${matrix_digest_interval}" ]; then
+            export DBB_MATRIX_DIGEST_INTERVAL="${matrix_digest_interval}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix.digest.interval = strenv(DBB_MATRIX_DIGEST_INTERVAL)' "${config}"
+        fi
+        if [ -n "${matrix_digest_since}" ]; then
+            export DBB_MATRIX_DIGEST_SINCE="${matrix_digest_since}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix.digest.since = strenv(DBB_MATRIX_DIGEST_SINCE)' "${config}"
+        fi
+        if [ -n "${matrix_digest_send_when}" ]; then
+            export DBB_MATRIX_DIGEST_SEND_WHEN="${matrix_digest_send_when}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix.digest.send_when = strenv(DBB_MATRIX_DIGEST_SEND_WHEN)' "${config}"
+        fi
+        if [ -n "${matrix_digest_tasks}" ]; then
+            DBB_MATRIX_DIGEST_TASKS="$(_dbbackup_tyone "${matrix_digest_tasks}")"
+            export DBB_MATRIX_DIGEST_TASKS
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix.digest.tasks = (strenv(DBB_MATRIX_DIGEST_TASKS) == "true")' "${config}"
+        fi
+        if [ -n "${matrix_digest_template}" ]; then
+            export DBB_MATRIX_DIGEST_TEMPLATE="${matrix_digest_template}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.matrix.digest.template = strenv(DBB_MATRIX_DIGEST_TEMPLATE)' "${config}"
+        fi
     fi
+    if [ -n "${webhook_url}" ]; then
+        export DBB_WEBHOOK_URL="${webhook_url}"
+        yq -i '.profiles.notifications[strenv(DBB_V)].destinations.webhook = {"type": "webhook", "url": strenv(DBB_WEBHOOK_URL)}' "${config}"
+        if [ -n "${webhook_secret}" ]; then
+            export DBB_WEBHOOK_SECRET="${webhook_secret}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.webhook.secret = strenv(DBB_WEBHOOK_SECRET)' "${config}"
+        fi
+        if [ -n "${webhook_digest_interval}" ]; then
+            export DBB_WEBHOOK_DIGEST_INTERVAL="${webhook_digest_interval}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.webhook.digest.interval = strenv(DBB_WEBHOOK_DIGEST_INTERVAL)' "${config}"
+        fi
+        if [ -n "${webhook_digest_since}" ]; then
+            export DBB_WEBHOOK_DIGEST_SINCE="${webhook_digest_since}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.webhook.digest.since = strenv(DBB_WEBHOOK_DIGEST_SINCE)' "${config}"
+        fi
+        if [ -n "${webhook_digest_send_when}" ]; then
+            export DBB_WEBHOOK_DIGEST_SEND_WHEN="${webhook_digest_send_when}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.webhook.digest.send_when = strenv(DBB_WEBHOOK_DIGEST_SEND_WHEN)' "${config}"
+        fi
+        if [ -n "${webhook_digest_tasks}" ]; then
+            DBB_WEBHOOK_DIGEST_TASKS="$(_dbbackup_tyone "${webhook_digest_tasks}")"
+            export DBB_WEBHOOK_DIGEST_TASKS
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.webhook.digest.tasks = (strenv(DBB_WEBHOOK_DIGEST_TASKS) == "true")' "${config}"
+        fi
+        if [ -n "${webhook_digest_template}" ]; then
+            export DBB_WEBHOOK_DIGEST_TEMPLATE="${webhook_digest_template}"
+            yq -i '.profiles.notifications[strenv(DBB_V)].destinations.webhook.digest.template = strenv(DBB_WEBHOOK_DIGEST_TEMPLATE)' "${config}"
+        fi
+    fi
+}
+
+_dbbackup_generate_notification_profile() {
+    local profile="$1" config="$2"
+    export DBB_V="${profile}"
+    if yq -e '.profiles.notifications[strenv(DBB_V)] != null' "${config}" >/dev/null 2>&1; then
+        return 0
+    fi
+    local events
+    events="$(_dbbackup_getv "01" NOTIFICATIONS_EVENTS "")"
+    if ! env | grep -E '^DEFAULT_NOTIFICATIONS_' | grep -vq '^DEFAULT_NOTIFICATIONS_PROFILE='; then
+        return 1
+    fi
+    yq -i '.profiles.notifications[strenv(DBB_V)] //= {}' "${config}"
+    if [ -n "${events}" ]; then
+        export DBB_EVENTS="$(printf '%s' "${events}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd, -)"
+        yq -i '.profiles.notifications[strenv(DBB_V)].events = (strenv(DBB_EVENTS) | split(","))' "${config}"
+    fi
+    _dbbackup_notification_profile_env "${profile}" "${config}"
     print_info "notification profile '${profile}' built from environment"
     return 0
 }
@@ -262,12 +466,7 @@ dbbackup_generate_configuration() {
         DEFAULT_LOG_LEVEL DEFAULT_LOG_EVENTS DEFAULT_LOG_PROGRESS DEFAULT_MAINTENANCE DEFAULT_MAINTENANCE_ANALYZE DEFAULT_MAINTENANCE_CHECK_TABLES DEFAULT_MAINTENANCE_COMPACT \
         DEFAULT_MAINTENANCE_MEMORY_PURGE DEFAULT_MAINTENANCE_OPTIMIZE DEFAULT_MAINTENANCE_REINDEX DEFAULT_MAINTENANCE_SCHEDULE DEFAULT_MAINTENANCE_VACUUM \
         DEFAULT_NAME_EXCLUDE DEFAULT_ON_STORAGE_FAILURE \
-        DEFAULT_NOTIFICATIONS \
-        DEFAULT_NOTIFICATIONS_EVENTS \
-        DEFAULT_NOTIFICATIONS_WEBHOOK_URL DEFAULT_NOTIFICATIONS_WEBHOOK_SECRET \
-        DEFAULT_NOTIFICATIONS_SMTP_HOST DEFAULT_NOTIFICATIONS_SMTP_PORT DEFAULT_NOTIFICATIONS_SMTP_USERNAME DEFAULT_NOTIFICATIONS_SMTP_PASSWORD DEFAULT_NOTIFICATIONS_SMTP_FROM DEFAULT_NOTIFICATIONS_SMTP_TO DEFAULT_NOTIFICATIONS_SMTP_TLS \
-        DEFAULT_NOTIFICATIONS_NTFY_URL DEFAULT_NOTIFICATIONS_NTFY_TOPIC DEFAULT_NOTIFICATIONS_NTFY_TOKEN \
-        DEFAULT_NOTIFICATIONS_MATRIX_URL DEFAULT_NOTIFICATIONS_MATRIX_ROOM DEFAULT_NOTIFICATIONS_MATRIX_TOKEN \
+        DEFAULT_NOTIFICATIONS_PROFILE DEFAULT_NOTIFICATIONS_EVENTS \
         DEFAULT_POST_COMMAND DEFAULT_PRE_COMMAND DEFAULT_PROGRESS \
         DEFAULT_RETENTION_DAILY DEFAULT_RETENTION_HOURLY DEFAULT_RETENTION_LAST DEFAULT_RETENTION_MONTHLY DEFAULT_RETENTION_WEEKLY DEFAULT_RETENTION_WITHIN DEFAULT_RETENTION_YEARLY \
         DEFAULT_S3_BUCKET DEFAULT_S3_CERT_CA_FILE DEFAULT_S3_CERT_SKIP_VERIFY DEFAULT_S3_HOST DEFAULT_S3_KEY_ID DEFAULT_S3_KEY_SECRET DEFAULT_S3_PATH DEFAULT_S3_PROTOCOL DEFAULT_S3_REGION \
@@ -288,8 +487,8 @@ dbbackup_generate_configuration() {
     d_dir_mode="${DEFAULT_FILESYSTEM_PATH_PERMISSION}"
     d_user="${DBBACKUP_USER}"
     d_group="${DBBACKUP_GROUP}"
-    if [ -n "${DEFAULT_NOTIFICATIONS}" ]; then
-        export DBB_V="${DEFAULT_NOTIFICATIONS}"
+    if [ -n "${DEFAULT_NOTIFICATIONS_PROFILE}" ]; then
+        export DBB_V="${DEFAULT_NOTIFICATIONS_PROFILE}"
         yq -i '.defaults.notifications = strenv(DBB_V)' "${CONFIG_FILE_PATH}"
     fi
     if [ -n "${DEFAULT_LOG_EVENTS}" ]; then
@@ -2162,7 +2361,7 @@ _dbbackup_warn_notifications() {
     for var in "${notifs[@]}"; do
         if printenv "${var}" >/dev/null 2>&1 && [ -n "${!var}" ]; then
             print_warn "NOTICE ${var} is set but this legacy 4.x notification variable is not supported."
-            print_warn "   Use profiles.notifications in YAML or CONFIG_INCLUDE, then select it with DEFAULT_NOTIFICATIONS or DB##_NOTIFICATIONS."
+            print_warn "   Use profiles.notifications in YAML or CONFIG_INCLUDE, then select it with DEFAULT_NOTIFICATIONS_PROFILE or DB##_NOTIFICATIONS."
         fi
     done
 }
