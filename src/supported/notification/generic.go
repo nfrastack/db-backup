@@ -115,7 +115,7 @@ func toInt(value any) int {
 	}
 }
 
-func communityText(item journal.Notification, payload map[string]any, fields map[string]bool, community, isDigest, isTest bool) string {
+func communityText(item journal.Notification, payload map[string]any, fields map[string]bool, community, isDigest, isTest, markdown bool) string {
 	show := func(key string) bool { return core.FieldShown(fields, key) }
 	text := "db-backup: " + item.JobName + " " + item.Status
 	if isDigest {
@@ -185,6 +185,8 @@ func communityText(item journal.Notification, payload map[string]any, fields map
 		if message, ok := payload["message"].(string); ok && message != "" {
 			if custom, _ := payload["custom_summary"].(bool); custom {
 				text += "\n\n" + message
+			} else if markdown {
+				text += "\n\n" + core.MarkdownDigestSummary(message)
 			} else {
 				text += "\n\n" + core.PrefixDigestStatus(message)
 			}
@@ -205,7 +207,7 @@ func payloadString(payload map[string]any, key string) string {
 	return s
 }
 
-func supporterText(item journal.Notification, payload map[string]any, fields map[string]bool, isDigest, isRun, isTest bool) string {
+func supporterText(item journal.Notification, payload map[string]any, fields map[string]bool, isDigest, isRun, isTest, markdown bool) string {
 	show := func(key string) bool { return core.FieldShown(fields, key) }
 	str := func(key string) string {
 		value, _ := payload[key].(string)
@@ -245,6 +247,8 @@ func supporterText(item journal.Notification, payload map[string]any, fields map
 		if message := str("message"); message != "" && show("summary") {
 			if custom, _ := payload["custom_summary"].(bool); custom {
 				text.WriteString("\n\n" + message)
+			} else if markdown {
+				text.WriteString("\n\n" + core.MarkdownDigestSummary(message))
 			} else {
 				text.WriteString("\n\n" + core.PrefixDigestStatus(message))
 			}
@@ -360,11 +364,13 @@ func notificationTemplateData(cfg map[string]any, item journal.Notification) map
 	if community {
 		fields = nil
 	}
+	provider, _ := cfg["type"].(string)
+	markdown := core.MarkdownProvider(provider, cfg)
 	var text string
 	if !community && (isDigest || isRun || isTest) {
-		text = supporterText(item, payload, fields, isDigest, isRun, isTest)
+		text = supporterText(item, payload, fields, isDigest, isRun, isTest, markdown)
 	} else {
-		text = communityText(item, payload, fields, community, isDigest, isTest)
+		text = communityText(item, payload, fields, community, isDigest, isTest, markdown)
 	}
 	if trailer := core.TrailerText(isTest); trailer != "" {
 		text += "\n\n" + trailer
@@ -373,7 +379,6 @@ func notificationTemplateData(cfg map[string]any, item journal.Notification) map
 		custom = core.ExpandPlaceholders(strings.TrimSpace(custom), item.Channel, core.PlaceholderDataFor(item, payload))
 		text += "\n\n" + custom
 	}
-	provider, _ := cfg["type"].(string)
 	if !strings.EqualFold(strings.TrimSpace(provider), "smtp") {
 		showTag, _ := cfg["delivery_tag"].(bool)
 		if showTag || isTest {

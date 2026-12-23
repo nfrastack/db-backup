@@ -120,6 +120,22 @@ func overlayDigestPlaceholders(data map[string]string, jobs []string, sizeBytes,
 	}
 }
 
+func MarkdownProvider(provider string, cfg map[string]any) bool {
+	switch EffectiveFormat(provider, cfg) {
+	case "markdown", "md":
+		return true
+	case "html":
+		return provider == "matrix"
+	case "plain":
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "discord", "slack", "mattermost", "rocketchat", "zulip", "gotify", "apprise", "teams":
+		return true
+	}
+	return false
+}
+
 func EffectiveFormat(provider string, cfg map[string]any) string {
 	format, _ := cfg["format"].(string)
 	if normalized := strings.ToLower(strings.TrimSpace(format)); normalized != "" {

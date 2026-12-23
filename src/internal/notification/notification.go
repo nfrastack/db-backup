@@ -232,6 +232,26 @@ func FormatBytes(n int64) string {
 	return fmt.Sprintf("%.1f GB", float64(n)/(1024*1024*1024))
 }
 
+func MarkdownDigestSummary(summary string) string {
+	failedJob := regexp.MustCompile(`\bfailed\b`)
+	lines := strings.Split(summary, "\n")
+	for i, line := range lines {
+		if line == "" || strings.HasPrefix(line, " ") {
+			continue
+		}
+		mark := "✅"
+		if failedJob.MatchString(line) {
+			mark = "❌"
+		}
+		if name, rest, ok := strings.Cut(line, ": "); ok {
+			lines[i] = mark + " **" + name + "**: " + rest
+		} else {
+			lines[i] = mark + " " + line
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func PrefixDigestStatus(summary string) string {
 	return prefixDigestLines(summary, "[OK]", "[FAIL]")
 }
