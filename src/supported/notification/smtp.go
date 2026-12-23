@@ -154,8 +154,10 @@ func smtpSubject(override string, item journal.Notification) (string, error) {
 	}
 	if item.Type == journal.EventDigestReady {
 		var meta struct {
-			Count    int `json:"count"`
-			Problems int `json:"problems"`
+			Count    int    `json:"count"`
+			Problems int    `json:"problems"`
+			Hosts    string `json:"hosts"`
+			Host     string `json:"host"`
 		}
 		_ = json.Unmarshal([]byte(item.PayloadJSON), &meta)
 		switch {
@@ -166,7 +168,15 @@ func smtpSubject(override string, item journal.Notification) (string, error) {
 		default:
 			status = fmt.Sprintf("%d events, all succeeded", meta.Count)
 		}
-		return "db-backup: digest " + status, nil
+		label := "db-backup"
+		host := strings.TrimSpace(meta.Hosts)
+		if host == "" {
+			host = strings.TrimSpace(meta.Host)
+		}
+		if host != "" {
+			label = "db-backup [" + host + "]"
+		}
+		return label + ": digest " + status, nil
 	}
 	subject := "db-backup: " + item.JobName + " " + status
 	var payload struct {

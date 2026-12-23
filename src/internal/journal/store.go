@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -1741,6 +1742,8 @@ func (s *Store) CreateDigestBatch(ctx context.Context, channel, destinationKey s
 	}
 	if len(hosts) > 0 {
 		payloadMap["hosts"] = strings.Join(hosts, ", ")
+	} else if host, err := os.Hostname(); err == nil && host != "" {
+		payloadMap["hosts"] = host
 	}
 	if len(customSummary) > 0 && customSummary[0] {
 		payloadMap["custom_summary"] = true

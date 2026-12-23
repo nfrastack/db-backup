@@ -787,7 +787,11 @@ func sendWebhookWithClient(ctx context.Context, cfg *config.WebhookConfig, item 
 	if cfg == nil || cfg.URL == "" {
 		return errors.New("webhook url is required")
 	}
-	parsed, err := url.Parse(cfg.URL)
+	rawURL, err := config.ResolveSecret(cfg.URL)
+	if err != nil {
+		return fmt.Errorf("resolve webhook url: %w", err)
+	}
+	parsed, err := url.Parse(rawURL)
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
 		return errors.New("webhook url must use http or https")
 	}
@@ -838,7 +842,7 @@ func sendWebhookWithClient(ctx context.Context, cfg *config.WebhookConfig, item 
 	}
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	signature := signWebhook(secret, timestamp, item.EventKey, body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, parsed.String(), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

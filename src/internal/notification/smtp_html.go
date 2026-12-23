@@ -147,6 +147,9 @@ func RenderSMTPHTML(fields map[string]bool, footer string, item journal.Notifica
 			add("Jobs", fmt.Sprintf("%d", payload.Jobs))
 			add("Runs", fmt.Sprintf("%d", payload.Runs))
 		}
+		if hosts := strings.TrimSpace(payload.Hosts); hosts != "" && show("host") {
+			add("Host", hosts)
+		}
 		if window != "" && show("window") {
 			add("Window", window)
 		}
